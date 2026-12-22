@@ -1,1 +1,124 @@
-# fynance
+# Fynance
+
+Monorepo with a NestJS API and a Next.js frontend using shadcn/ui.
+
+```
+apps/
+  api/   NestJS (ESM, Vitest, oxlint) — http://localhost:3001/api
+  web/   Next.js App Router + Tailwind CSS v4 + shadcn/ui — http://localhost:3000
+```
+
+Dependencies are managed with npm workspaces from the repository root.
+
+## Docs
+
+| File | Contents |
+| --- | --- |
+| `idea.md` | Product spec: job cost capture and reconciliation |
+| `docs/integrations.md` | Provider API research: Jobber, QuickBooks Online, Housecall Pro, ServiceTitan |
+| `docs/architecture.md` | Database and backend model, flows, decisions |
+| `db/schema.sql` | Canonical PostgreSQL schema |
+| `db/tests/` | Schema invariants and tenant isolation checks |
+
+## Requirements
+
+- Node.js 20+
+- npm 10+
+
+## Getting started
+
+```bash
+npm install
+npm run dev
+```
+
+`npm run dev` starts both apps together:
+
+- Web: http://localhost:3000
+- API: http://localhost:3001/api/health
+
+Run one app at a time with `npm run dev:web` or `npm run dev:api`.
+
+## Scripts
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Run the API and web apps in watch mode |
+| `npm run build` | Build both apps |
+| `npm run start:api` / `npm run start:web` | Run the production builds |
+| `npm run lint` | Lint both apps |
+| `npm run test` | Run tests (API) |
+
+## Environment variables
+
+Copy the examples before you change defaults:
+
+```bash
+cp apps/api/.env.example apps/api/.env
+cp apps/web/.env.example apps/web/.env
+```
+
+- `apps/api`: `PORT` (default `3001`), `CORS_ORIGIN` (comma-separated origins, default `http://localhost:3000`), `DATABASE_URL`, and the `TWILIO_*` / `WHATSAPP_*` settings for receipt capture. See `apps/api/.env.example`.
+- `apps/web`: `NEXT_PUBLIC_API_URL` (default `http://localhost:3001`).
+
+The API serves every route under the `/api` prefix and enables CORS for `CORS_ORIGIN`.
+
+## Adding shadcn/ui components
+
+The UI kit lives in `apps/web/src/components/ui` and is configured by `apps/web/components.json`.
+
+```bash
+cd apps/web
+npx shadcn@latest add dialog
+```
+
+## Connect Jobber
+
+Generate a token key once, then start the consent flow:
+
+```bash
+openssl rand -base64 32                       # TOKEN_ENCRYPTION_KEY
+curl -X POST -H "x-org-id: <org-uuid>" \
+  http://localhost:3001/api/connections/jobber/authorize
+```
+
+Open the returned URL, approve the app, and the callback stores an encrypted
+access and refresh token. Then:
+
+```bash
+curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/connections/<id>/sync
+curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/connections/<id>/probe
+```
+
+`probe` introspects the Jobber schema and lists any field the adapter expects
+but cannot see. Point the Jobber webhook at `/api/webhooks/jobber`.
+
+`X-Org-Id` is a placeholder for real sessions, so keep the API on localhost
+until auth lands.
+
+## Database
+
+The schema lives in `db/`. Create the database, apply the schema, then the
+application role, then run the checks:
+
+```bash
+psql -d tradeledger -f db/schema.sql
+psql -d tradeledger -f db/roles.sql
+psql -v ON_ERROR_STOP=1 -d tradeledger -f db/tests/invariants.sql
+psql -v ON_ERROR_STOP=1 -d tradeledger -f db/tests/rls.sql
+```
+
+Both test scripts run inside a transaction and roll back.
+
+## Receipt capture by text
+
+Workers send a receipt photo to the Twilio number and the API replies with a
+suggested job. Point the Twilio webhook at `/api/webhooks/twilio/sms`, or the
+Meta webhook at `/api/webhooks/whatsapp`, and set the matching variables in
+`apps/api/.env`.
+
+## Optional: NestJS Observe
+
+`apps/api` ships with the `@nestjs/observe` integration, which stays inactive until
+credentials exist. To connect it, run `npx @nestjs/observe link` inside `apps/api`
+and approve the code it prints.
