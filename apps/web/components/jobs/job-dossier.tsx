@@ -288,6 +288,58 @@ export function JobDossier({
         </section>
       </div>
 
+      {/* Estimate */}
+      <section className={cn(card, 'mt-3')} aria-label="Estimate">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <Eyebrow>Estimate</Eyebrow>
+          <span className="num text-2xs text-steel">
+            {job.estimateLines.length > 0
+              ? `${job.estimateLines.length} line${job.estimateLines.length === 1 ? '' : 's'} from Jobber`
+              : 'from Jobber'}
+          </span>
+        </div>
+        {job.estimateLines.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="eyebrow border-b border-line-2 text-steel">
+                  <th className="pb-2 pr-3 font-medium">Type</th>
+                  <th className="pb-2 pr-3 font-medium">Line</th>
+                  <th className="pb-2 pr-3 text-right font-medium">Qty</th>
+                  <th className="pb-2 text-right font-medium">Budget</th>
+                </tr>
+              </thead>
+              <tbody>
+                {job.estimateLines.map((line) => (
+                  <tr key={line.id} className="border-b border-line-2/60 last:border-0">
+                    <td className="py-2 pr-3 text-xs text-fog">
+                      {line.kind === 'labour' ? 'Labour' : line.kind === 'material' ? 'Material' : 'Other'}
+                    </td>
+                    <td className="py-2 pr-3 text-chalk">{line.description}</td>
+                    <td className="num py-2 pr-3 text-right text-fog">{line.quantity ?? '—'}</td>
+                    <td className="num py-2 text-right text-snow">{usd(line.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="hair-t text-sm">
+                  <td className="pt-2 pr-3 text-fog" colSpan={3}>Material budget</td>
+                  <td className="num pt-2 text-right text-chalk">{usd(ledger.materialBudget)}</td>
+                </tr>
+                <tr className="text-sm">
+                  <td className="pt-1 pr-3 text-fog" colSpan={3}>Labour budget</td>
+                  <td className="num pt-1 text-right text-chalk">{usd(ledger.labourBudget)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        ) : (
+          <p className="text-sm text-fog">
+            No estimate lines synced yet. The budget uses the job total until a quote with line items is synced from Jobber.
+          </p>
+        )}
+      </section>
+
       {/* Costs */}
       <section
         id="costs"

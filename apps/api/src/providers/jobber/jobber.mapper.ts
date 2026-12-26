@@ -66,6 +66,21 @@ export function propertyFields(property: JobberProperty | null | undefined) {
   };
 }
 
+export type EstimateLineType = 'material' | 'labour' | 'other';
+
+export interface MappedEstimateLine {
+  externalId: string;
+  lineType: EstimateLineType;
+  description: string | null;
+  quantity: number | null;
+  unit: string | null;
+  unitCostCents: number | null;
+  unitPriceCents: number | null;
+  totalCents: number;
+  category: string | null;
+  itemExternalId: string | null;
+}
+
 export interface MappedJob {
   externalId: string;
   jobNumber: string | null;
@@ -82,7 +97,31 @@ export interface MappedJob {
   client: { externalId: string; displayName: string } | null;
   property: ReturnType<typeof propertyFields>;
   visits: { externalId: string; startAt: string | null; endAt: string | null; status: string | null }[];
+  estimateLines: MappedEstimateLine[] | null;
   raw: unknown;
+}
+
+function normaliseLineType(value: string | null | undefined): EstimateLineType {
+  const v = (value ?? '').trim().toLowerCase();
+  if (!v) return 'other';
+  if (/(labou?r|crew|time|hour|service)/.test(v)) return 'labour';
+  if (/(material|part|product|supply|equipment|fixture|inventory)/.test(v)) return 'material';
+  return 'other';
+}
+
+export function mapEstimateLineType(line: {
+  category?: string | null;
+  name?: string | null;
+  description?: string | null;
+}): EstimateLineType {
+  // Category is the strongest signal when present; fall back to name/description.
+  const byCategory = normaliseLineType(line.category);
+  if (line.category && byCategory !== 'other') return byCategory;
+  const byName = normaliseLineType(line.name);
+  if (byName !== 'other') return byName;
+  const byDescription = normaliseLineType(line.description);
+  if (byDescription !== 'other') return byDescription;
+  return byCategory;
 }
 
 export function mapJob(node: JobberJob): MappedJob {
@@ -109,6 +148,38 @@ export function mapJob(node: JobberJob): MappedJob {
       endAt: edge.node.endAt ?? null,
       status: edge.node.visitStatus ?? null,
     })),
+    estimateLines: node.lineItems === undefined || node.lineItems === null
+      ? null
+      : (node.lineItems.nodes ?? [])
+          .filter((line): line is NonNullable<typeof line> => Boolean(line?.id))
+          .map((line) => {
+        const quantity =
+          typeof line.quantity === 'number' && Number.isFinite(line.quantity)
+            ? line.quantity
+            : null;
+        const totalCents =
+          line.totalCost != null
+            ? toCents(line.totalCost)
+            : line.totalPrice != null
+              ? toCents(line.totalPrice)
+              : line.unitCost != null && quantity != null
+                ? Math.round(toCents(line.unitCost) * quantity)
+                : line.unitPrice != null && quantity != null
+                  ? Math.round(toCents(line.unitPrice) * quantity)
+                  : 0;
+        return {
+          externalId: line.id,
+          lineType: mapEstimateLineType(line),
+          description: line.description ?? line.name ?? null,
+          quantity,
+          unit: null,
+          unitCostCents: line.unitCost != null ? toCents(line.unitCost) : null,
+          unitPriceCents: line.unitPrice != null ? toCents(line.unitPrice) : null,
+          totalCents,
+          category: line.category ?? null,
+          itemExternalId: null,
+        } satisfies MappedEstimateLine;
+      }),
     raw: node,
   };
 }

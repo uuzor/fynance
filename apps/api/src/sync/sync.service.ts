@@ -288,6 +288,7 @@ export class SyncService {
       ],
     );
     const jobId = row.rows[0].id;
+    await this.replaceEstimateLines(client, orgId, jobId, job);
     await client.query(`select recompute_job_cost_summary($1)`, [jobId]);
 
     for (const visit of job.visits) {
@@ -312,6 +313,49 @@ export class SyncService {
     }
 
     return true;
+  }
+
+  private async replaceEstimateLines(
+    client: PoolClient,
+    orgId: string,
+    jobId: string,
+    job: MappedJob,
+  ): Promise<void> {
+    // null means the provider didn't expose line items in this response; keep
+    // the existing snapshot rather than erasing it.
+    if (job.estimateLines === null) return;
+
+    // Replacing keeps the table in sync with the provider snapshot (deleted
+    // lines disappear) while the estimate_line summary trigger refreshes costs.
+    await client.query(
+      `delete from estimate_line
+        where org_id = $1 and job_id = $2 and source_provider = 'jobber'`,
+      [orgId, jobId],
+    );
+
+    for (const line of job.estimateLines) {
+      await client.query(
+        `insert into estimate_line
+           (org_id, job_id, source_provider, source_external_id, line_type, description,
+            quantity, unit, unit_cost_cents, unit_price_cents, total_cents, category,
+            item_external_id)
+         values ($1, $2, 'jobber', $3, $4::estimate_line_type, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          orgId,
+          jobId,
+          line.externalId,
+          line.lineType,
+          line.description,
+          line.quantity,
+          line.unit,
+          line.unitCostCents,
+          line.unitPriceCents,
+          line.totalCents,
+          line.category,
+          line.itemExternalId,
+        ],
+      );
+    }
   }
 
   private async applyExpense(

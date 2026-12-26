@@ -31,6 +31,18 @@ export interface JobberVisit {
   visitStatus?: string | null;
 }
 
+export interface JobberLineItemNode {
+  id: string;
+  name?: string | null;
+  description?: string | null;
+  quantity?: number | null;
+  unitCost?: number | null;
+  totalCost?: number | null;
+  unitPrice?: number | null;
+  totalPrice?: number | null;
+  category?: string | null;
+}
+
 export interface JobberJob extends JobberMoney {
   id: string;
   jobNumber?: number | null;
@@ -45,6 +57,7 @@ export interface JobberJob extends JobberMoney {
   client?: JobberClientNode | null;
   property?: JobberProperty | null;
   visits?: { edges?: { node: JobberVisit }[] } | null;
+  lineItems?: { nodes?: JobberLineItemNode[] | null } | null;
 }
 
 export interface JobberExpense {

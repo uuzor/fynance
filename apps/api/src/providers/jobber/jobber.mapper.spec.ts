@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   clientDisplayName,
+  mapEstimateLineType,
   mapExpense,
   mapJob,
   mapJobStatus,
@@ -116,6 +117,99 @@ describe('mapJob', () => {
     expect(mapped.visits).toEqual([
       { externalId: 'v1', startAt: '2026-07-16T08:00:00Z', endAt: null, status: null },
     ]);
+    expect(mapped.estimateLines).toBeNull();
+  });
+
+  it('maps quote line items into material/labour estimate lines', () => {
+    const mapped = mapJob({
+      id: 'job-2',
+      jobNumber: 2,
+      title: 'Estimate job',
+      jobStatus: 'SCHEDULED',
+      total: 5000,
+      lineItems: {
+        nodes: [
+          {
+            id: 'li-mat',
+            name: 'Pavers',
+            description: 'Patio pavers',
+            quantity: 10,
+            unitCost: 50,
+            totalCost: 500,
+            category: 'Materials',
+          },
+          {
+            id: 'li-lab',
+            name: 'Crew labour',
+            quantity: 8,
+            unitCost: 75,
+            totalCost: 600,
+            category: 'Labour',
+          },
+          {
+            id: 'li-other',
+            name: 'Permit fee',
+            quantity: 1,
+            totalCost: 120,
+          },
+        ],
+      },
+    });
+
+    expect(mapped.estimateLines).toEqual([
+      {
+        externalId: 'li-mat',
+        lineType: 'material',
+        description: 'Patio pavers',
+        quantity: 10,
+        unit: null,
+        unitCostCents: 5000,
+        unitPriceCents: null,
+        totalCents: 50000,
+        category: 'Materials',
+        itemExternalId: null,
+      },
+      {
+        externalId: 'li-lab',
+        lineType: 'labour',
+        description: 'Crew labour',
+        quantity: 8,
+        unit: null,
+        unitCostCents: 7500,
+        unitPriceCents: null,
+        totalCents: 60000,
+        category: 'Labour',
+        itemExternalId: null,
+      },
+      {
+        externalId: 'li-other',
+        lineType: 'other',
+        description: 'Permit fee',
+        quantity: 1,
+        unit: null,
+        unitCostCents: null,
+        unitPriceCents: null,
+        totalCents: 12000,
+        category: null,
+        itemExternalId: null,
+      },
+    ]);
+  });
+
+  it('keeps an empty line-item snapshot as empty (not null)', () => {
+    const mapped = mapJob({ id: 'job-3', lineItems: { nodes: [] } });
+    expect(mapped.estimateLines).toEqual([]);
+  });
+});
+
+describe('mapEstimateLineType', () => {
+  it('classifies by category first, then name/product/description', () => {
+    expect(mapEstimateLineType({ category: 'Labor', name: 'Stone' })).toBe('labour');
+    expect(mapEstimateLineType({ category: 'Materials', name: 'Install' })).toBe('material');
+    expect(mapEstimateLineType({ name: 'Crew hours' })).toBe('labour');
+    expect(mapEstimateLineType({ name: 'Paver supply' })).toBe('material');
+    expect(mapEstimateLineType({ description: 'Service visit' })).toBe('labour');
+    expect(mapEstimateLineType({ name: 'Permit' })).toBe('other');
   });
 });
 

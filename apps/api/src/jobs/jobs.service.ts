@@ -36,6 +36,23 @@ interface JobLabelRow {
   label?: string;
 }
 
+function formatVisitsNote(visitCount: number, crewNames: string[]): string {
+  if (visitCount === 0) return crewNames.length > 0 ? `no visits yet · ${crewNames.join(', ')}` : 'no visits yet';
+  const visitLabel = `${visitCount} visit${visitCount === 1 ? '' : 's'}`;
+  return crewNames.length > 0 ? `${visitLabel} · ${crewNames.join(', ')}` : visitLabel;
+}
+
+function computeSchedulePct(status: string, startAt: string | null, endAt: string | null, completedAt: string | null): number {
+  if (status === 'completed' || status === 'cancelled' || status === 'archived') return 100;
+  if (!startAt || !endAt) return 0;
+  const start = new Date(startAt).getTime();
+  const end = new Date(endAt).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  const now = completedAt ? new Date(completedAt).getTime() : Date.now();
+  const pct = ((now - start) / (end - start)) * 100;
+  return Math.max(0, Math.min(100, Math.round(pct)));
+}
+
 const LABEL_EXPRESSION = `coalesce(nullif(j.display_name, ''), nullif(j.title, ''), j.job_number, left(j.id::text, 8)) as label`;
 const LABEL_COLUMNS = `j.id, j.job_number, j.title, j.display_name, j.reference, ${LABEL_EXPRESSION}`;
 
@@ -162,7 +179,7 @@ export class JobsService {
       );
       if (job.rowCount === 0) throw new NotFoundException('job not found');
 
-      const [lines, labour, allocations, visits] = await Promise.all([
+      const [lines, labour, allocations, visits, estimateLines, crewOnSite] = await Promise.all([
         client.query(
           `select cost_type::text, amount_cents, currency, incurred_on, status::text
              from job_cost_line where job_id = $1 order by incurred_on desc`,
@@ -203,14 +220,56 @@ export class JobsService {
             order by v.start_at`,
           [jobId],
         ),
+        client.query(
+          `select id, line_type::text as line_type, description, quantity::text, unit,
+                  unit_cost_cents, unit_price_cents, total_cents, category
+             from estimate_line
+            where job_id = $1
+            order by line_type, id`,
+          [jobId],
+        ),
+        client.query(
+          `select w.id as "workerId", w.display_name as name,
+                  coalesce(jwd.minutes, 0)::int as minutes,
+                  v.start_at as since
+             from job_visit v
+             join visit_assignment va on va.visit_id = v.id
+             join worker w on w.id = va.worker_id
+             left join job_worker_day jwd
+                    on jwd.worker_id = w.id
+                   and jwd.job_id = v.job_id
+                   and jwd.work_date = current_date
+            where v.job_id = $1 and v.end_at is null
+            order by w.display_name`,
+          [jobId],
+        ),
       ]);
 
+      const row = job.rows[0] as Record<string, unknown>;
+      const visitRows = visits.rows as Array<{ crew?: Array<{ name?: string | null }> }>;
+      const crewNames = [
+        ...new Set(
+          visitRows.flatMap((visit) => (visit.crew ?? []).map((member) => member.name ?? '').filter(Boolean)),
+        ),
+      ];
       return {
-        job: job.rows[0],
+        job: row,
         costLines: lines.rows,
         timeEntries: labour.rows,
         allocations: allocations.rows,
         visits: visits.rows,
+        estimateLines: estimateLines.rows,
+        crewOnSite: crewOnSite.rows,
+        schedule: {
+          visitCount: visitRows.length,
+          visitsNote: formatVisitsNote(visitRows.length, crewNames),
+          schedulePct: computeSchedulePct(
+            typeof row.status === 'string' ? row.status : '',
+            typeof row.start_at === 'string' ? row.start_at : null,
+            typeof row.end_at === 'string' ? row.end_at : null,
+            typeof row.completed_at === 'string' ? row.completed_at : null,
+          ),
+        },
       };
     });
   }

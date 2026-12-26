@@ -79,6 +79,15 @@ export interface CostRow {
   fromResolution?: boolean
 }
 
+export interface EstimateLine {
+  id: string
+  kind: 'material' | 'labour' | 'other'
+  description: string
+  quantity: number | null
+  unitCost: number | null
+  total: number
+}
+
 export interface TimelineEvent {
   id: string
   source: SourceKind
@@ -115,6 +124,7 @@ export interface Job {
   asOf: string
   jobberId: string
   flags: string[]
+  estimateLines: EstimateLine[]
   costs: CostRow[]
   timeline: TimelineEvent[]
 }
@@ -258,6 +268,7 @@ export const JOBS: Job[] = [
     asOf: '2:14pm',
     jobberId: 'Jobber #1042',
     flags: ['Labour at 62% against 40% of the schedule', 'Material budget 96% spent with one visit left'],
+    estimateLines: [],
     costs: [
       { id: 'c-1042-1', vendor: 'Home Depot', amount: 480, dayLabel: 'Tue 16 Dec', source: 'both', category: 'material', ref: 'QBO-88229', receipt: true },
       { id: 'c-1042-2', vendor: 'Site One', amount: 308.5, dayLabel: 'Mon 15 Dec', source: 'qbo', category: 'material', ref: 'QBO-88014' },
@@ -292,6 +303,7 @@ export const JOBS: Job[] = [
     asOf: '2:14pm',
     jobberId: 'Jobber #1050',
     flags: [],
+    estimateLines: [],
     costs: [
       { id: 'c-1050-1', vendor: 'Site One', amount: 368, dayLabel: 'Wed 17 Dec', source: 'qbo', category: 'material', ref: 'QBO-88091' },
       { id: 'c-1050-2', vendor: 'Home Depot', amount: 312.5, dayLabel: 'Thu 18 Dec', source: 'qbo', category: 'material', ref: 'QBO-88110' },
@@ -326,6 +338,7 @@ export const JOBS: Job[] = [
     asOf: '2:14pm',
     jobberId: 'Jobber #1058',
     flags: ['Visit ended 12:40pm with nothing captured'],
+    estimateLines: [],
     costs: [
       { id: 'c-1058-1', vendor: 'Ewing Irrigation', amount: 284, dayLabel: 'Wed 17 Dec', source: 'qbo', category: 'material', ref: 'QBO-88088' },
       { id: 'c-1058-2', vendor: 'Ace Hardware', amount: 196, dayLabel: 'Thu 18 Dec', source: 'qbo', category: 'material', ref: 'QBO-88112' },
@@ -359,6 +372,7 @@ export const JOBS: Job[] = [
     asOf: '2:14pm',
     jobberId: 'Jobber #1061',
     flags: [],
+    estimateLines: [],
     costs: [],
     timeline: [
       { id: 't1', source: 'jobber', label: 'Job created', detail: 'Deposit invoice sent · visit Thu 8am', minutesAgo: 2900 },
@@ -382,6 +396,7 @@ export const JOBS: Job[] = [
     asOf: '2:14pm',
     jobberId: 'Jobber #1039',
     flags: [],
+    estimateLines: [],
     costs: [
       { id: 'c-1039-1', vendor: 'Home Depot', amount: 240, dayLabel: 'Mon 15 Dec', source: 'qbo', category: 'material', ref: 'QBO-87998' },
       { id: 'c-1039-2', vendor: 'Site One', amount: 219.75, dayLabel: 'Tue 16 Dec', source: 'qbo', category: 'material', ref: 'QBO-88031' },

@@ -1,4 +1,4 @@
-import { JOB_BY_ID, usd, type CostRow, type Job, type TimelineEvent } from '@/lib/data'
+import { JOB_BY_ID, usd, type CostRow, type EstimateLine, type Job, type TimelineEvent } from '@/lib/data'
 import type { JobDetailResponse, JobDetailRow, JobListRow } from '@/lib/api-types'
 import { addressOf, costSource, dayLabel, minutesAgo, timeLabel } from './common'
 
@@ -25,6 +25,7 @@ function flagsFor(row: JobListRow | JobDetailRow, job: Job): string[] {
   const flags: string[] = []
   const materialPct = job.materialBudget > 0 ? ((job.knownMaterial ?? 0) / job.materialBudget) * 100 : 0
   const labourPct = job.labourBudget > 0 ? ((job.knownLabour ?? 0) / job.labourBudget) * 100 : 0
+  const known = (job.knownMaterial ?? 0) + (job.knownLabour ?? 0)
   if (materialPct >= 90) {
     flags.push(
       `Material budget ${Math.round(materialPct)}% spent${materialPct > 100 ? ' — over the estimate' : ''}`,
@@ -32,6 +33,9 @@ function flagsFor(row: JobListRow | JobDetailRow, job: Job): string[] {
   }
   if (labourPct > job.schedulePct + 10) {
     flags.push(`Labour at ${Math.round(labourPct)}% against ${job.schedulePct}% of the schedule`)
+  }
+  if (known > job.estimate * 0.8 && job.schedulePct < 40 && job.schedulePct > 0) {
+    flags.push(`Job ${job.schedulePct}% complete but ${Math.round((known / job.estimate) * 100)}% of budget spent`)
   }
   if ((job.proposed ?? 0) > 0) {
     flags.push(`${usd(job.proposed ?? 0)} still in the queue`)
@@ -76,6 +80,7 @@ export function toJob(row: JobListRow): Job {
     asOf: timeLabel(new Date().toISOString()),
     jobberId: row.job_number ? `Jobber #${row.job_number}` : 'Jobber',
     flags: [],
+    estimateLines: [],
     costs: [],
     timeline: [],
   }
@@ -153,25 +158,30 @@ function timelineFor(detail: JobDetailResponse): TimelineEvent[] {
   return events.sort((a, b) => a.minutesAgo - b.minutesAgo).slice(0, 30)
 }
 
+function estimateLinesFor(detail: JobDetailResponse): EstimateLine[] {
+  return detail.estimateLines.map((line) => ({
+    id: line.id,
+    kind: line.line_type,
+    description: line.description ?? (line.line_type === 'labour' ? 'Labour' : line.line_type === 'material' ? 'Material' : 'Line item'),
+    quantity: line.quantity ? Number(line.quantity) : null,
+    unitCost: line.unit_cost_cents == null ? null : Number(line.unit_cost_cents) / 100,
+    total: Number(line.total_cents) / 100,
+  }))
+}
+
 export function toJobDetail(detail: JobDetailResponse): Job {
   const job = toJob(detail.job)
-  const openVisit = detail.visits.find((visit) => visit.end_at === null)
-  const crewNames = [
-    ...new Set(detail.visits.flatMap((visit) => visit.crew.map((member) => member.name))),
-  ]
   return {
     ...job,
     address: addressOf([detail.job.line1, detail.job.city, detail.job.region]),
-    visitsNote:
-      detail.visits.length > 0
-        ? `${detail.visits.length} visits${crewNames.length > 0 ? ` · ${crewNames.join(', ')}` : ''}`
-        : job.visitsNote,
-    crewOnSite:
-      openVisit?.crew.map((member) => ({
-        workerId: member.workerId,
-        minutes: member.minutes,
-        since: timeLabel(member.since),
-      })) ?? [],
+    visitsNote: detail.schedule.visitsNote || job.visitsNote,
+    schedulePct: detail.schedule.schedulePct ?? job.schedulePct,
+    crewOnSite: detail.crewOnSite.map((member) => ({
+      workerId: member.workerId,
+      minutes: member.minutes,
+      since: timeLabel(member.since),
+    })),
+    estimateLines: estimateLinesFor(detail),
     costs: [...materialCosts(detail), ...labourCosts(detail)],
     timeline: timelineFor(detail),
   }

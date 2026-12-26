@@ -29,6 +29,31 @@ export interface JobDetailRow extends JobListRow {
   review_status: string | null;
 }
 
+export interface EstimateLineDto {
+  id: string;
+  line_type: 'material' | 'labour' | 'other';
+  description: string | null;
+  quantity: string | null;
+  unit: string | null;
+  unit_cost_cents: number | null;
+  unit_price_cents: number | null;
+  total_cents: number;
+  category: string | null;
+}
+
+export interface CrewOnSiteDto {
+  workerId: string;
+  name: string;
+  minutes: number;
+  since: string | null;
+}
+
+export interface JobScheduleDto {
+  visitCount: number;
+  visitsNote: string;
+  schedulePct: number;
+}
+
 export interface JobDetailResponse {
   job: JobDetailRow;
   costLines: {
@@ -66,6 +91,9 @@ export interface JobDetailResponse {
     status: string | null;
     crew: { workerId: string; name: string; minutes: number; since: string | null }[];
   }[];
+  estimateLines: EstimateLineDto[];
+  crewOnSite: CrewOnSiteDto[];
+  schedule: JobScheduleDto;
 }
 
 export interface CandidateDto {

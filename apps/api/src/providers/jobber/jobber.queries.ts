@@ -16,6 +16,19 @@ const JOB_FIELDS = `
   client { id firstName lastName companyName }
   property { id address { street1 street2 city province postalCode country } }
   visits(first: 25) { edges { node { id startAt endAt visitStatus } } }
+  lineItems(first: 50) {
+    nodes {
+      id
+      name
+      description
+      quantity
+      unitCost
+      totalCost
+      unitPrice
+      totalPrice
+      category
+    }
+  }
 `;
 
 const EXPENSE_FIELDS = `
@@ -70,7 +83,8 @@ export const TIMESHEETS_QUERY = `
 
 /** Field lists used by the probe endpoint to report what this app can read. */
 export const PROBE_TYPES: Record<string, string[]> = {
-  Job: ['id', 'jobNumber', 'title', 'jobStatus', 'jobType', 'total', 'invoicedTotal', 'startAt', 'endAt', 'completedAt', 'client', 'property', 'visits'],
+  Job: ['id', 'jobNumber', 'title', 'jobStatus', 'jobType', 'total', 'invoicedTotal', 'startAt', 'endAt', 'completedAt', 'client', 'property', 'visits', 'lineItems'],
+  LineItemInterface: ['id', 'name', 'description', 'quantity', 'unitCost', 'totalCost', 'unitPrice', 'totalPrice', 'category'],
   Client: ['id', 'firstName', 'lastName', 'companyName'],
   Property: ['id', 'address'],
   Address: ['street1', 'street2', 'city', 'province', 'postalCode', 'country'],
