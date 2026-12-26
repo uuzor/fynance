@@ -1,0 +1,366 @@
+import type {
+  AlertDto,
+  ConnectionHealthDto,
+  JobDetailResponse,
+  JobListRow,
+  MatchedCostDto,
+  OwnerFlagDto,
+  ReviewItemDto,
+  ThreadDto,
+  WorkerDto,
+} from './api-types'
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'
+const ORG_ID =
+  process.env.NEXT_PUBLIC_ORG_ID ?? 'f1a2b3c4-0000-4000-8000-000000000001'
+
+export const DEMO_ORG_ID = ORG_ID
+
+export type DataSource = 'mock' | 'api'
+
+/** `NEXT_PUBLIC_DATA_SOURCE=mock` keeps design reviews independent of the API. */
+export const DATA_SOURCE: DataSource =
+  process.env.NEXT_PUBLIC_DATA_SOURCE === 'mock' ? 'mock' : 'api'
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  headers.set('x-org-id', ORG_ID)
+  if (typeof init?.body === 'string' && !headers.has('content-type')) {
+    headers.set('content-type', 'application/json')
+  }
+
+  let response: Response
+  try {
+    response = await fetch(`${API_URL}/api${path}`, {
+      ...init,
+      cache: 'no-store',
+      headers,
+    })
+  } catch {
+    throw new ApiError(`Cannot reach the API at ${API_URL}. Is it running?`, 0)
+  }
+
+  const payload = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message =
+      payload && typeof payload.message === 'string'
+        ? payload.message
+        : Array.isArray(payload?.message)
+          ? payload.message.join(', ')
+          : `Request failed with ${response.status}`
+    throw new ApiError(message, response.status)
+  }
+  return payload as T
+}
+
+export type AlertType =
+  | 'margin_deterioration'
+  | 'unmatched_expense'
+  | 'missing_receipt'
+  | 'unbilled_extra'
+  | 'duplicate'
+
+export type DuplicateMode = 'auto' | 'confirm'
+export type WriteOffMode = 'ignore' | 'write_off'
+export type BatchMode = 'manual' | 'auto_on_close'
+export type ChannelKind = 'sms' | 'whatsapp'
+
+export interface OrgSettings {
+  duplicateMode: DuplicateMode
+  duplicateWindowDays: number
+  autoProposeEnabled: boolean
+  autoProposeThreshold: number
+  askThreshold: number
+  unmatchedAfterHours: number
+  receiptRequiredAboveCents: number
+  marginDeteriorationPct: number
+  quietHoursStart: string
+  quietHoursEnd: string
+  remindersPerDay: number
+  notificationKinds: Partial<Record<AlertType, boolean>>
+  writeOffMode: WriteOffMode
+  writeOffRequiresReason: boolean
+  batchMode: BatchMode
+  defaultChannel: ChannelKind
+  smsEnabled: boolean
+  whatsappEnabled: boolean
+  updatedBy: string | null
+  updatedAt: string | null
+}
+
+export type SettingsInput = Omit<OrgSettings, 'updatedBy' | 'updatedAt'>
+
+export function getSettings(): Promise<OrgSettings> {
+  return request<OrgSettings>('/settings')
+}
+
+export function updateSettings(patch: Partial<SettingsInput>): Promise<OrgSettings> {
+  return request<OrgSettings>('/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+/** Raw job row until the Phase 3 adapters land. */
+export interface JobListResponse {
+  items: JobListRow[]
+  limit: number
+  offset: number
+}
+
+export interface JobLabels {
+  id: string
+  jobNumber: string | null
+  title: string | null
+  displayName: string | null
+  reference: string | null
+  label: string
+}
+
+export type JobLabelInput = {
+  displayName?: string | null
+  reference?: string | null
+}
+
+export function listJobs(
+  params: { q?: string; status?: string; review?: string; limit?: number; offset?: number } = {},
+): Promise<JobListResponse> {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') search.set(key, String(value))
+  }
+  const query = search.toString()
+  return request<JobListResponse>(`/jobs${query ? `?${query}` : ''}`)
+}
+
+export function getJob(jobId: string): Promise<JobDetailResponse> {
+  return request<JobDetailResponse>(`/jobs/${jobId}`)
+}
+
+export function renameJob(jobId: string, patch: JobLabelInput): Promise<JobLabels> {
+  return request<JobLabels>(`/jobs/${jobId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+export interface ReviewResponse {
+  items: ReviewItemDto[]
+  limit: number
+  offset: number
+}
+
+export function listReview(
+  params: { kind?: string; limit?: number; offset?: number } = {},
+): Promise<ReviewResponse> {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') search.set(key, String(value))
+  }
+  return request<ReviewResponse>(`/review${search.size > 0 ? `?${search}` : ''}`)
+}
+
+export function listMatched(limit = 50): Promise<{ items: MatchedCostDto[] }> {
+  return request<{ items: MatchedCostDto[] }>(`/matched?limit=${limit}`)
+}
+
+export interface CostAllocationInput {
+  jobId: string
+  amountCents: number
+}
+
+export interface OutboundMessage {
+  id: string
+  workerId: string
+  channel: ChannelKind
+  delivery: 'sent' | 'logged' | 'failed'
+  body: string
+  at: string
+  error: string | null
+}
+
+export function allocateCost(
+  costRecordId: string,
+  allocations: CostAllocationInput[],
+  note?: string,
+): Promise<unknown> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}/allocate`, {
+    method: 'POST',
+    body: JSON.stringify({ allocations, ...(note ? { note } : {}) }),
+  })
+}
+
+export interface CostCorrectionInput {
+  vendor?: string
+  amountCents?: number
+  incurredOn?: string
+}
+
+export function correctCost(
+  costRecordId: string,
+  patch: CostCorrectionInput,
+): Promise<{
+  id: string
+  vendor: string | null
+  amountCents: number
+  allocatedCents: number
+  incurredOn: string
+  status: string
+}> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+export function writeOffCost(
+  costRecordId: string,
+  reason?: string,
+): Promise<{ id: string; status: string; mode: string; reason: string | null }> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}/write-off`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
+}
+
+export function confirmDuplicate(
+  costRecordId: string,
+): Promise<{ duplicateCostRecordId: string; primaryCostRecordId: string; action: string }> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}/duplicate/confirm`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function rejectDuplicate(
+  costRecordId: string,
+  jobId?: string | null,
+  amountCents?: number,
+): Promise<unknown> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}/duplicate/reject`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(jobId ? { jobId } : {}),
+      ...(amountCents === undefined ? {} : { amountCents }),
+    }),
+  })
+}
+
+export function allocateTimeEntry(timeEntryId: string, jobId: string): Promise<unknown> {
+  return request(`/time-entries/${encodeURIComponent(timeEntryId)}/allocate`, {
+    method: 'POST',
+    body: JSON.stringify({ jobId }),
+  })
+}
+
+export function dismissTimeEntry(timeEntryId: string, reason?: string): Promise<unknown> {
+  return request(`/time-entries/${encodeURIComponent(timeEntryId)}/dismiss`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
+}
+
+export function disputeTimeEntry(timeEntryId: string, reason?: string): Promise<unknown> {
+  return request(`/time-entries/${encodeURIComponent(timeEntryId)}/dispute`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
+}
+
+export function writeOffTimeEntry(timeEntryId: string, reason?: string): Promise<unknown> {
+  return request(`/time-entries/${encodeURIComponent(timeEntryId)}/write-off`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
+}
+
+export function nudgeCost(costRecordId: string): Promise<OutboundMessage> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}/nudge`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function sendThreadMessage(
+  threadId: string,
+  text: string,
+  template?: string,
+): Promise<OutboundMessage> {
+  return request(`/threads/${encodeURIComponent(threadId)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ text, ...(template ? { template } : {}) }),
+  })
+}
+
+export function listOwnerFlags(): Promise<OwnerFlagDto[]> {
+  return request<OwnerFlagDto[]>('/jobs/owner-flags')
+}
+
+export function addOwnerFlag(jobId: string, text: string): Promise<OwnerFlagDto> {
+  return request<OwnerFlagDto>(`/jobs/${encodeURIComponent(jobId)}/flags`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  })
+}
+
+export function dismissCost(costRecordId: string, reason?: string): Promise<unknown> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}/dismiss`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
+}
+
+export function disputeCost(costRecordId: string, reason?: string): Promise<unknown> {
+  return request(`/cost-records/${encodeURIComponent(costRecordId)}/dispute`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
+}
+
+export function listWorkers(): Promise<WorkerDto[]> {
+  return request<WorkerDto[]>('/workers')
+}
+
+export function listThreads(): Promise<ThreadDto[]> {
+  return request<ThreadDto[]>('/threads')
+}
+
+export function getThread(threadId: string): Promise<ThreadDto> {
+  return request<ThreadDto>(`/threads/${encodeURIComponent(threadId)}`)
+}
+
+export function listAlerts(state = 'open'): Promise<AlertDto[]> {
+  return request<AlertDto[]>(`/alerts?state=${encodeURIComponent(state)}`)
+}
+
+export function getConnectionHealth(): Promise<ConnectionHealthDto[]> {
+  return request<ConnectionHealthDto[]>('/connections/health')
+}
+
+export function attachmentUrl(attachmentId: string): string {
+  return `${API_URL}/api/attachments/${encodeURIComponent(attachmentId)}`
+}
+
+export function attachmentIdFromUrl(url: string): string | null {
+  const match = url.match(/\/api\/attachments\/([0-9a-f-]{36})(?:$|[?#])/i)
+  return match?.[1] ?? null
+}
+
+export async function fetchAttachment(attachmentId: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(attachmentUrl(attachmentId), {
+    headers: { 'x-org-id': ORG_ID },
+    signal,
+  })
+  if (!response.ok) throw new ApiError('Attachment could not be loaded', response.status)
+  return response.blob()
+}

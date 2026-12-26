@@ -151,7 +151,8 @@ select set_config('app.channel_lookup', 'on', true);
 do $$
 declare v_workers int;
 begin
-  select count(*) into v_workers from worker;
+  select count(*) into v_workers from worker
+   where phone_e164 in ('+15550000001', '+15550000002');
   if v_workers <> 2 then
     raise exception 'expected both workers during sender lookup, got %', v_workers;
   end if;
@@ -196,7 +197,8 @@ select set_config('app.webhook_intake', 'on', true);
 do $$
 declare v_connections int;
 begin
-  select count(*) into v_connections from connection;
+  select count(*) into v_connections from connection
+   where external_account_id in ('acct-a', 'acct-b');
   if v_connections <> 2 then
     raise exception 'expected both connections during intake, got %', v_connections;
   end if;

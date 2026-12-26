@@ -19,7 +19,14 @@
     "start:web": "npm run start --workspace web",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "format": "npm run format --workspaces --if-present"
+    "format": "npm run format --workspaces --if-present",
+    "db:up": "docker compose up -d --wait db",
+    "db:down": "docker compose down",
+    "db:reset": "docker compose down -v && npm run db:up && npm run db:migrate",
+    "db:migrate": "bash scripts/db.sh migrate",
+    "db:seed": "bash scripts/db.sh seed",
+    "db:test": "bash scripts/db.sh test",
+    "db:shell": "bash scripts/db.sh shell"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

@@ -35,8 +35,30 @@ interface JobRow {
 }
 
 interface ThresholdRow {
+  auto_propose_enabled: boolean;
   auto_propose_threshold: string;
   ask_threshold: string;
+}
+
+export function compareProposedJobs(
+  a: Pick<ProposedJob, 'jobId' | 'score'>,
+  b: Pick<ProposedJob, 'jobId' | 'score'>,
+): number {
+  if (b.score !== a.score) return b.score - a.score;
+  return a.jobId < b.jobId ? -1 : a.jobId > b.jobId ? 1 : 0;
+}
+
+export function nextCostStatus(
+  topScore: number | null | undefined,
+  askThreshold: number,
+  autoProposeEnabled: boolean,
+): 'proposed' | 'unmatched' {
+  return autoProposeEnabled &&
+    topScore !== null &&
+    topScore !== undefined &&
+    topScore >= askThreshold
+    ? 'proposed'
+    : 'unmatched';
 }
 
 const CANDIDATE_SQL = `
@@ -66,12 +88,14 @@ const CANDIDATE_SQL = `
       select coalesce(sum(ca.amount_cents), 0)
       from cost_allocation ca
       join cost_record cr on cr.id = ca.cost_record_id
-      where ca.job_id = j.id and cr.superseded_by_id is null
+      where ca.job_id = j.id
+        and cr.cost_type = 'material'
+        and cr.superseded_by_id is null
     ) as material_spent
   from job j
   where j.org_id = $1
     and j.status in ('scheduled', 'in_progress')
-  order by days_from_visit nulls last
+  order by days_from_visit nulls last, j.id
   limit 50
 `;
 
@@ -98,12 +122,15 @@ export class MatchingService {
       if (!cost) return [];
 
       const thresholds = await client.query<ThresholdRow>(
-        `select auto_propose_threshold, ask_threshold from alert_config where org_id = $1`,
+        `select auto_propose_enabled, auto_propose_threshold, ask_threshold
+           from org_settings where org_id = $1`,
         [orgId],
       );
-      const ask = thresholds.rows[0]
-        ? Number(thresholds.rows[0].ask_threshold)
+      const settings = thresholds.rows[0];
+      const ask = settings
+        ? Number(settings.ask_threshold)
         : DEFAULT_THRESHOLDS.ask;
+      const autoProposeEnabled = settings?.auto_propose_enabled ?? true;
 
       const jobs = await client.query<JobRow>(CANDIDATE_SQL, [
         orgId,
@@ -114,7 +141,9 @@ export class MatchingService {
       const amountCents = Number(cost.amount_cents);
       const scored: ProposedJob[] = jobs.rows
         .map((job) => {
-          const title = job.title ?? (job.job_number ? `Job ${job.job_number}` : 'Untitled job');
+          const title =
+            job.title ??
+            (job.job_number ? `Job ${job.job_number}` : 'Untitled job');
           const features: CandidateFeatures = {
             daysFromVisit: job.days_from_visit,
             crewOnSite: false,
@@ -132,7 +161,7 @@ export class MatchingService {
           return { jobId: job.id, title, score, signals };
         })
         .filter((candidate) => candidate.score > 0)
-        .sort((a, b) => b.score - a.score)
+        .sort(compareProposedJobs)
         .slice(0, 3);
 
       await client.query(
@@ -160,7 +189,7 @@ export class MatchingService {
       }
 
       const top = scored[0];
-      const nextStatus = top && top.score >= ask ? 'proposed' : 'unmatched';
+      const nextStatus = nextCostStatus(top?.score, ask, autoProposeEnabled);
       await client.query(
         `update cost_record
             set status = $2::cost_status,
@@ -172,6 +201,10 @@ export class MatchingService {
             and status in ('unmatched', 'proposed')`,
         [costRecordId, nextStatus, top ? top.score : null, MODEL_VERSION],
       );
+
+      for (const jobId of new Set(scored.map((candidate) => candidate.jobId))) {
+        await client.query(`select recompute_job_cost_summary($1)`, [jobId]);
+      }
 
       return scored;
     });

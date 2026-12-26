@@ -1,8 +1,23 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { AlertsService } from '../alerts/alerts.service.js';
 import { DbService } from '../db/db.service.js';
-import { RECEIPT_EXTRACTOR, type ReceiptExtractor } from '../extraction/receipt-extractor.js';
+import { resolveActorId } from '../tenancy/actor.js';
+import {
+  RECEIPT_EXTRACTOR,
+  type ReceiptExtractor,
+} from '../extraction/receipt-extractor.js';
 import { DuplicatesService } from '../matching/duplicates.service.js';
-import { MatchingService, type ProposedJob } from '../matching/matching.service.js';
+import {
+  MatchingService,
+  type ProposedJob,
+} from '../matching/matching.service.js';
 import { parseAmount, vendorHint } from './amount.js';
 import { AttachmentStore } from './attachment-store.js';
 import { parseConfirmReply } from './confirm.js';
@@ -14,7 +29,11 @@ import {
   composeUnknownSender,
   composeVoiceUnsupported,
 } from './message-composer.js';
-import type { ChannelKind, InboundMessage, MessageChannel } from './message-channel.js';
+import type {
+  ChannelKind,
+  InboundMessage,
+  MessageChannel,
+} from './message-channel.js';
 import { toE164 } from './phone.js';
 import { TwilioSmsChannel } from './twilio-sms.channel.js';
 import { WhatsAppChannel } from './whatsapp.channel.js';
@@ -60,10 +79,169 @@ export class ChannelsService {
     private readonly duplicates: DuplicatesService,
     private readonly store: AttachmentStore,
     @Inject(RECEIPT_EXTRACTOR) private readonly extractor: ReceiptExtractor,
+    @Optional() private readonly alerts?: AlertsService,
   ) {}
 
   channelFor(kind: ChannelKind): MessageChannel {
     return kind === 'sms' ? this.twilio : this.whatsapp;
+  }
+
+  /**
+   * Office-to-worker message. The outbound row is written before delivery, so a
+   * provider outage still leaves the thread and the audit trail intact. When a
+   * channel is not configured the message is logged without a network call.
+   */
+  async sendToWorker(
+    orgId: string,
+    workerId: string,
+    rawBody: string,
+    options: {
+      channel?: ChannelKind;
+      costRecordId?: string | null;
+      template?: string | null;
+    } = {},
+  ) {
+    const body = rawBody.trim();
+    if (!body) throw new BadRequestException('body: is required');
+    if (body.length > 1000)
+      throw new BadRequestException('body: must be 1000 characters or fewer');
+
+    const context = await this.db.withOrg(orgId, async (client) => {
+      const worker = await client.query<{
+        phone_e164: string | null;
+        default_channel: string;
+        sms_enabled: boolean;
+        whatsapp_enabled: boolean;
+        pending_channel: string | null;
+      }>(
+        `select w.phone_e164,
+                coalesce(s.default_channel::text, 'sms') as default_channel,
+                coalesce(s.sms_enabled, true) as sms_enabled,
+                coalesce(s.whatsapp_enabled, true) as whatsapp_enabled,
+                (select p.channel::text from channel_pending_confirm p
+                  where p.worker_id = w.id and p.expires_at > now()
+                  order by p.created_at desc, p.id desc limit 1) as pending_channel
+           from worker w
+           left join org_settings s on s.org_id = w.org_id
+          where w.id = $1`,
+        [workerId],
+      );
+      if (worker.rowCount === 0)
+        throw new NotFoundException('worker not found');
+      return worker.rows[0];
+    });
+
+    if (!context.phone_e164)
+      throw new BadRequestException('worker has no phone number');
+
+    let channel: ChannelKind =
+      options.channel ??
+      (context.pending_channel === 'whatsapp' ||
+      context.pending_channel === 'sms'
+        ? context.pending_channel
+        : context.default_channel === 'whatsapp'
+          ? 'whatsapp'
+          : 'sms');
+    if (channel === 'sms' && !context.sms_enabled) channel = 'whatsapp';
+    if (channel === 'whatsapp' && !context.whatsapp_enabled) channel = 'sms';
+    if (channel === 'sms' && !context.sms_enabled) {
+      throw new BadRequestException(
+        'no enabled channel is available for this worker',
+      );
+    }
+    if (channel === 'whatsapp' && !context.whatsapp_enabled) {
+      throw new BadRequestException(
+        'no enabled channel is available for this worker',
+      );
+    }
+
+    const inserted = await this.db.withOrg(orgId, async (client) => {
+      const message = await client.query<{ id: string; received_at: string }>(
+        `insert into channel_message
+           (org_id, channel, direction, worker_id, from_number, to_number, body,
+            media_count, media_refs, cost_record_id, payload, status)
+         values ($1, $2::channel_kind, 'outbound', $3, null, $4, $5, 0, '[]'::jsonb, $6,
+                 $7::jsonb, 'processed')
+         returning id, received_at`,
+        [
+          orgId,
+          channel,
+          workerId,
+          context.phone_e164,
+          body,
+          options.costRecordId ?? null,
+          JSON.stringify({
+            template: options.template ?? null,
+            costRecordId: options.costRecordId ?? null,
+          }),
+        ],
+      );
+      return message.rows[0];
+    });
+
+    let delivery: 'sent' | 'logged' | 'failed' = 'logged';
+    let error: string | null = null;
+    try {
+      const adapter = this.channelFor(channel) as MessageChannel & {
+        configured?: boolean;
+      };
+      if (adapter.configured === false) {
+        this.logger.warn(
+          `${channel} is not configured; message ${inserted.id} was logged only`,
+        );
+      } else {
+        await adapter.reply({ to: context.phone_e164, body });
+        delivery = 'sent';
+      }
+    } catch (cause) {
+      delivery = 'failed';
+      error = (cause as Error).message;
+      this.logger.error(
+        `outbound ${channel} message ${inserted.id} failed: ${error}`,
+      );
+    }
+
+    if (delivery === 'failed') {
+      await this.db.withOrg(orgId, async (client) => {
+        await client.query(
+          `update channel_message set status = 'failed', error = $2 where id = $1`,
+          [inserted.id, error],
+        );
+      });
+    }
+
+    await this.db.withOrg(orgId, async (client) => {
+      const actorId = await resolveActorId(client, orgId);
+      await client.query(
+        `insert into audit_log
+           (org_id, actor_type, actor_id, action, entity_type, entity_id, before, after)
+         values ($1, 'user', $2, 'thread.message', 'worker', $3, null, $4::jsonb)`,
+        [
+          orgId,
+          actorId,
+          workerId,
+          JSON.stringify({
+            messageId: inserted.id,
+            channel,
+            delivery,
+            body,
+            template: options.template ?? null,
+            costRecordId: options.costRecordId ?? null,
+            error,
+          }),
+        ],
+      );
+    });
+
+    return {
+      id: inserted.id,
+      workerId,
+      channel,
+      delivery,
+      body,
+      at: inserted.received_at,
+      error,
+    };
   }
 
   /**
@@ -85,7 +263,9 @@ export class ChannelsService {
     }
 
     if (!(await this.recordInbound(message, phone, worker))) {
-      this.logger.log(`duplicate ${message.channel} message ${message.externalId}`);
+      this.logger.log(
+        `duplicate ${message.channel} message ${message.externalId}`,
+      );
       return;
     }
 
@@ -94,12 +274,23 @@ export class ChannelsService {
       result = await this.route(worker, message, phone);
     } catch (error) {
       const detail = (error as Error).message;
-      this.logger.error(`failed to handle ${message.channel} message: ${detail}`);
+      this.logger.error(
+        `failed to handle ${message.channel} message: ${detail}`,
+      );
       await this.markMessage(worker.orgId, message, 'failed', detail);
-      result = { reply: 'Something went wrong on my side. The office can add this one manually.' };
+      result = {
+        reply:
+          'Something went wrong on my side. The office can add this one manually.',
+      };
     }
 
-    await this.markMessage(worker.orgId, message, 'processed', null, result.costRecordId ?? null);
+    await this.markMessage(
+      worker.orgId,
+      message,
+      'processed',
+      null,
+      result.costRecordId ?? null,
+    );
     await this.send(channel, phone, result.reply);
   }
 
@@ -114,11 +305,20 @@ export class ChannelsService {
     if (pending?.state === 'awaiting_amount') {
       const parsed = parseAmount(text);
       if (parsed) {
-        return this.completeAmount(worker, pending, parsed.cents, parsed.remainder);
+        return this.completeAmount(
+          worker,
+          pending,
+          parsed.cents,
+          parsed.remainder,
+        );
       }
     }
 
-    if (pending?.state === 'awaiting_job' && text && message.media.length === 0) {
+    if (
+      pending?.state === 'awaiting_job' &&
+      text &&
+      message.media.length === 0
+    ) {
       const reply = parseConfirmReply(text, pending.candidates.length);
       if (reply.kind === 'accept') {
         return { reply: await this.confirm(worker, pending, reply.index) };
@@ -134,11 +334,18 @@ export class ChannelsService {
 
     const parsed = parseAmount(text);
     if (parsed) {
-      return this.createFromText(worker, message, parsed.cents, parsed.remainder, phone);
+      return this.createFromText(
+        worker,
+        message,
+        parsed.cents,
+        parsed.remainder,
+        phone,
+      );
     }
 
     return {
-      reply: 'Send a receipt photo, or the amount and vendor as text. Example: "480 home depot".',
+      reply:
+        'Send a receipt photo, or the amount and vendor as text. Example: "480 home depot".',
     };
   }
 
@@ -193,11 +400,26 @@ export class ChannelsService {
     });
 
     if (amountCents === 0) {
-      await this.savePending(worker, message.channel, phone, costRecordId, 'awaiting_amount', []);
+      await this.savePending(
+        worker,
+        message.channel,
+        phone,
+        costRecordId,
+        'awaiting_amount',
+        [],
+      );
       return { reply: composeNeedAmount(), costRecordId };
     }
 
-    return { reply: await this.proposeAndAsk(worker, costRecordId, message.channel, phone), costRecordId };
+    return {
+      reply: await this.proposeAndAsk(
+        worker,
+        costRecordId,
+        message.channel,
+        phone,
+      ),
+      costRecordId,
+    };
   }
 
   private async createFromText(
@@ -216,7 +438,12 @@ export class ChannelsService {
     });
 
     return {
-      reply: await this.proposeAndAsk(worker, costRecordId, message.channel, phone),
+      reply: await this.proposeAndAsk(
+        worker,
+        costRecordId,
+        message.channel,
+        phone,
+      ),
       costRecordId,
     };
   }
@@ -236,7 +463,9 @@ export class ChannelsService {
           where id = $1`,
         [pending.cost_record_id, amountCents, vendorHint(remainder)],
       );
-      await client.query(`delete from channel_pending_confirm where id = $1`, [pending.id]);
+      await client.query(`delete from channel_pending_confirm where id = $1`, [
+        pending.id,
+      ]);
     });
 
     return {
@@ -257,7 +486,12 @@ export class ChannelsService {
     phone: string,
   ): Promise<string> {
     await this.duplicates.detect(worker.orgId, costRecordId);
-    const candidates = await this.matching.propose(worker.orgId, costRecordId, worker.workerId);
+    const candidates = await this.matching.propose(
+      worker.orgId,
+      costRecordId,
+      worker.workerId,
+    );
+    await this.evaluateAlerts(worker.orgId);
     const cost = await this.loadCost(worker.orgId, costRecordId);
     if (!cost) return composeRejected();
 
@@ -272,7 +506,14 @@ export class ChannelsService {
       return composeQuestion(summary, []);
     }
 
-    await this.savePending(worker, channelKind, phone, costRecordId, 'awaiting_job', candidates);
+    await this.savePending(
+      worker,
+      channelKind,
+      phone,
+      costRecordId,
+      'awaiting_job',
+      candidates,
+    );
     return composeQuestion(summary, candidates);
   }
 
@@ -284,7 +525,7 @@ export class ChannelsService {
     const chosen = pending.candidates[index];
     if (!chosen) return composeRejected();
 
-    return this.db.withOrg(worker.orgId, async (client) => {
+    const reply = await this.db.withOrg(worker.orgId, async (client) => {
       const costResult = await client.query<CostRow>(
         `select id, amount_cents, currency, vendor_name_raw from cost_record where id = $1`,
         [pending.cost_record_id],
@@ -313,26 +554,49 @@ export class ChannelsService {
           'rules-v1',
         ],
       );
-      await client.query(`delete from channel_pending_confirm where id = $1`, [pending.id]);
+      await client.query(`delete from channel_pending_confirm where id = $1`, [
+        pending.id,
+      ]);
 
       return composeConfirmed(
         { amountCents, currency: cost.currency, vendor: cost.vendor_name_raw },
         chosen.title,
       );
     });
+    await this.evaluateAlerts(worker.orgId);
+    return reply;
   }
 
-  private async reject(worker: WorkerContext, pending: PendingRow): Promise<string> {
+  private async reject(
+    worker: WorkerContext,
+    pending: PendingRow,
+  ): Promise<string> {
     await this.db.withOrg(worker.orgId, async (client) => {
       await client.query(
         `insert into match_decision
            (org_id, cost_record_id, action, candidate_snapshot, model_version, decided_by_type)
          values ($1, $2, 'reject', $3, 'rules-v1', 'technician')`,
-        [worker.orgId, pending.cost_record_id, JSON.stringify(pending.candidates)],
+        [
+          worker.orgId,
+          pending.cost_record_id,
+          JSON.stringify(pending.candidates),
+        ],
       );
-      await client.query(`delete from channel_pending_confirm where id = $1`, [pending.id]);
+      await client.query(`delete from channel_pending_confirm where id = $1`, [
+        pending.id,
+      ]);
     });
+    await this.evaluateAlerts(worker.orgId);
     return composeRejected();
+  }
+
+  private async evaluateAlerts(orgId: string): Promise<void> {
+    if (!this.alerts) return;
+    try {
+      await this.alerts.evaluate(orgId);
+    } catch (error) {
+      this.logger.warn(`alert evaluation failed: ${(error as Error).message}`);
+    }
   }
 
   private async resolveWorker(phone: string): Promise<WorkerContext | null> {
@@ -352,7 +616,11 @@ export class ChannelsService {
       return result.rows[0] ?? null;
     });
     if (!row) return null;
-    return { workerId: row.id, orgId: row.org_id, displayName: row.display_name };
+    return {
+      workerId: row.id,
+      orgId: row.org_id,
+      displayName: row.display_name,
+    };
   }
 
   private async recordInbound(
@@ -459,7 +727,11 @@ export class ChannelsService {
     });
   }
 
-  private async clearPending(orgId: string, channel: ChannelKind, phone: string): Promise<void> {
+  private async clearPending(
+    orgId: string,
+    channel: ChannelKind,
+    phone: string,
+  ): Promise<void> {
     if (!phone) return;
     await this.db.withOrg(orgId, async (client) => {
       await client.query(
@@ -469,7 +741,10 @@ export class ChannelsService {
     });
   }
 
-  private async loadCost(orgId: string, costRecordId: string): Promise<CostRow | null> {
+  private async loadCost(
+    orgId: string,
+    costRecordId: string,
+  ): Promise<CostRow | null> {
     return this.db.withOrg(orgId, async (client) => {
       const result = await client.query<CostRow>(
         `select id, amount_cents, currency, vendor_name_raw from cost_record where id = $1`,
@@ -510,7 +785,11 @@ export class ChannelsService {
     });
   }
 
-  private async send(channel: MessageChannel, to: string, body: string): Promise<void> {
+  private async send(
+    channel: MessageChannel,
+    to: string,
+    body: string,
+  ): Promise<void> {
     try {
       await channel.reply({ to, body });
     } catch (error) {

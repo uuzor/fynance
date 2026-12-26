@@ -55,8 +55,15 @@ create type sync_mode as enum ('backfill', 'incremental', 'reconcile', 'webhook'
 create type member_role as enum ('owner', 'office', 'bookkeeper', 'technician');
 
 create type cost_link_type as enum ('same_expense', 'refund_of');
+create type cost_link_state as enum ('proposed', 'confirmed', 'rejected');
 
 create type channel_kind as enum ('sms', 'whatsapp');
+
+create type duplicate_mode as enum ('auto', 'confirm');
+
+create type write_off_mode as enum ('ignore', 'write_off');
+
+create type batch_mode as enum ('manual', 'auto_on_close');
 
 -- ---------------------------------------------------------------------------
 -- Tenancy and identity
@@ -258,6 +265,10 @@ create table job (
   source_external_id text not null,
   job_number text,
   title text,
+  -- User-editable label and short reference. The provider title and job number
+  -- stay untouched; the UI resolves display_name -> title -> job_number.
+  display_name text,
+  reference text,
   status job_status not null default 'scheduled',
   raw_status text,
   job_type text,
@@ -278,6 +289,19 @@ create table job (
   updated_at timestamptz not null default now(),
   unique (id, org_id),
   unique (org_id, source_provider, source_external_id)
+);
+
+-- A short owner note pinned to a job. These are operational flags, not alerts:
+-- they stay visible until the office resolves them.
+create table owner_flag (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references org (id) on delete cascade,
+  job_id uuid not null,
+  body text not null check (char_length(btrim(body)) between 1 and 500),
+  created_by uuid references app_user (id) on delete set null,
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz,
+  foreign key (job_id, org_id) references job (id, org_id) on delete cascade
 );
 
 create table job_visit (
@@ -479,6 +503,7 @@ create table cost_record_link (
   primary_cost_record_id uuid not null,
   duplicate_cost_record_id uuid not null,
   link_type cost_link_type not null default 'same_expense',
+  state cost_link_state not null default 'confirmed',
   confidence numeric(4, 3) check (confidence between 0 and 1),
   detected_by text not null check (detected_by in ('auto', 'user')),
   decided_by uuid references app_user (id) on delete set null,
@@ -568,16 +593,37 @@ create table match_decision (
 -- Alerts
 -- ---------------------------------------------------------------------------
 
-create table alert_config (
+-- One settings row per org. Options live here so the office can choose the
+-- behaviour it wants instead of the code hard-coding it.
+create table org_settings (
   org_id uuid primary key references org (id) on delete cascade,
+  -- duplicates
+  duplicate_mode duplicate_mode not null default 'confirm',
+  duplicate_window_days int not null default 3,
+  -- matching
+  auto_propose_enabled boolean not null default true,
+  auto_propose_threshold numeric(4, 3) not null default 0.900,
+  ask_threshold numeric(4, 3) not null default 0.550,
+  -- alerts and reminders
   unmatched_after_hours int not null default 24,
   receipt_required_above_cents bigint not null default 5000,
   margin_deterioration_pct numeric(5, 2) not null default 80,
-  duplicate_window_days int not null default 3,
-  auto_propose_threshold numeric(4, 3) not null default 0.900,
-  ask_threshold numeric(4, 3) not null default 0.550,
+  quiet_hours_start time not null default '19:00',
+  quiet_hours_end time not null default '07:00',
+  reminders_per_day int not null default 1,
+  notification_kinds jsonb not null default '{}'::jsonb,
+  -- write-off and close
+  write_off_mode write_off_mode not null default 'write_off',
+  write_off_requires_reason boolean not null default true,
+  batch_mode batch_mode not null default 'manual',
+  -- channels
+  default_channel channel_kind not null default 'sms',
+  sms_enabled boolean not null default true,
+  whatsapp_enabled boolean not null default true,
+  updated_by uuid references app_user (id) on delete set null,
   updated_at timestamptz not null default now(),
-  check (ask_threshold <= auto_propose_threshold)
+  check (ask_threshold <= auto_propose_threshold),
+  check (reminders_per_day >= 0)
 );
 
 create table alert (
@@ -683,9 +729,13 @@ create index cost_allocation_job_idx on cost_allocation (job_id);
 create index cost_record_line_record_idx on cost_record_line (cost_record_id);
 create index estimate_line_job_idx on estimate_line (job_id, line_type);
 create index change_order_job_idx on change_order (job_id, status);
+create index owner_flag_job_idx on owner_flag (org_id, job_id, created_at desc);
 create index job_visit_job_idx on job_visit (job_id, start_at);
 create index job_open_idx on job (org_id, status) where status in ('scheduled', 'in_progress');
 create index job_completed_idx on job (org_id, completed_at desc);
+-- A user-chosen short reference must be unique within the org when set.
+create unique index job_reference_uidx on job (org_id, reference)
+  where reference is not null;
 create index job_worker_day_lookup_idx on job_worker_day (org_id, worker_id, work_date);
 
 create index webhook_event_backlog_idx
@@ -724,7 +774,7 @@ create trigger cost_record_set_updated_at before update on cost_record
   for each row execute function set_updated_at();
 create trigger connection_set_updated_at before update on connection
   for each row execute function set_updated_at();
-create trigger alert_config_set_updated_at before update on alert_config
+create trigger org_settings_set_updated_at before update on org_settings
   for each row execute function set_updated_at();
 
 create function app_current_org() returns uuid
@@ -803,40 +853,17 @@ create trigger cost_allocation_sync
 
 -- ---------------------------------------------------------------------------
 -- Duplicate linking
---   Confirming a link supersedes the weaker record so the money is counted
---   once. Job attribution moves to the survivor when it has none of its own.
---   Changing a link means deleting it and inserting a new one.
+--   A proposed link waits for a person. A confirmed link supersedes the weaker
+--   record so the money is counted once, and job attribution moves to the
+--   survivor when it has none of its own. Rejected links stay as history and
+--   never supersede anything.
 -- ---------------------------------------------------------------------------
 
-create function apply_cost_record_link() returns trigger
+create function supersede_cost_record(v_primary uuid, v_duplicate uuid) returns void
 language plpgsql as $$
 declare
-  v_primary uuid;
-  v_duplicate uuid;
   v_primary_superseded uuid;
 begin
-  if tg_op = 'DELETE' then
-    v_primary := old.primary_cost_record_id;
-    v_duplicate := old.duplicate_cost_record_id;
-
-    update cost_record
-       set superseded_by_id = null,
-           status = case
-             when allocated_cents = amount_cents and amount_cents > 0 then 'matched'::cost_status
-             when allocated_cents > 0 then 'proposed'::cost_status
-             else 'unmatched'::cost_status
-           end
-     where id = v_duplicate and status = 'superseded';
-
-    perform recompute_job_cost_summary(ca.job_id)
-    from cost_allocation ca where ca.cost_record_id = v_duplicate;
-
-    return null;
-  end if;
-
-  v_primary := new.primary_cost_record_id;
-  v_duplicate := new.duplicate_cost_record_id;
-
   select superseded_by_id into v_primary_superseded from cost_record where id = v_primary;
   if v_primary_superseded is not null then
     raise exception 'cost record % is superseded by % and cannot be primary',
@@ -856,13 +883,59 @@ begin
 
   perform recompute_job_cost_summary(ca.job_id)
   from cost_allocation ca where ca.cost_record_id in (v_primary, v_duplicate);
+end
+$$;
 
+create function restore_superseded_cost_record(v_duplicate uuid) returns void
+language plpgsql as $$
+begin
+  update cost_record
+     set superseded_by_id = null,
+         status = case
+           when allocated_cents = amount_cents and amount_cents > 0 then 'matched'::cost_status
+           when allocated_cents > 0 then 'proposed'::cost_status
+           else 'unmatched'::cost_status
+         end
+   where id = v_duplicate and status = 'superseded';
+
+  perform recompute_job_cost_summary(ca.job_id)
+  from cost_allocation ca where ca.cost_record_id = v_duplicate;
+end
+$$;
+
+create function apply_cost_record_link() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.state = 'confirmed' then
+      perform restore_superseded_cost_record(old.duplicate_cost_record_id);
+    end if;
+    return null;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    if old.primary_cost_record_id is distinct from new.primary_cost_record_id
+       or old.duplicate_cost_record_id is distinct from new.duplicate_cost_record_id then
+      raise exception 'cost record links are immutable except for state';
+    end if;
+
+    if old.state = 'confirmed' and new.state <> 'confirmed' then
+      perform restore_superseded_cost_record(old.duplicate_cost_record_id);
+    elsif old.state <> 'confirmed' and new.state = 'confirmed' then
+      perform supersede_cost_record(new.primary_cost_record_id, new.duplicate_cost_record_id);
+    end if;
+    return null;
+  end if;
+
+  if new.state = 'confirmed' then
+    perform supersede_cost_record(new.primary_cost_record_id, new.duplicate_cost_record_id);
+  end if;
   return null;
 end
 $$;
 
 create trigger cost_record_link_apply
-  after insert or delete on cost_record_link
+  after insert or update or delete on cost_record_link
   for each row execute function apply_cost_record_link();
 
 -- ---------------------------------------------------------------------------

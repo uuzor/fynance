@@ -17,6 +17,7 @@ Dependencies are managed with npm workspaces from the repository root.
 | `idea.md` | Product spec: job cost capture and reconciliation |
 | `docs/integrations.md` | Provider API research: Jobber, QuickBooks Online, Housecall Pro, ServiceTitan |
 | `docs/architecture.md` | Database and backend model, flows, decisions |
+| `task.md` | Frontend integration plan and phase status |
 | `db/schema.sql` | Canonical PostgreSQL schema |
 | `db/tests/` | Schema invariants and tenant isolation checks |
 
@@ -48,6 +49,11 @@ Run one app at a time with `npm run dev:web` or `npm run dev:api`.
 | `npm run start:api` / `npm run start:web` | Run the production builds |
 | `npm run lint` | Lint both apps |
 | `npm run test` | Run tests (API) |
+| `npm run db:up` / `db:down` | Start or stop the local Postgres container |
+| `npm run db:migrate` | Apply `db/schema.sql` then `db/roles.sql` |
+| `npm run db:test` | Run the invariant and RLS checks |
+| `npm run db:seed` | Load the G&M Outdoor demo tenant |
+| `npm run db:reset` | Drop the volume, restart and migrate |
 
 ## Environment variables
 
@@ -55,17 +61,16 @@ Copy the examples before you change defaults:
 
 ```bash
 cp apps/api/.env.example apps/api/.env
-cp apps/web/.env.example apps/web/.env
 ```
 
 - `apps/api`: `PORT` (default `3001`), `CORS_ORIGIN` (comma-separated origins, default `http://localhost:3000`), `DATABASE_URL`, and the `TWILIO_*` / `WHATSAPP_*` settings for receipt capture. See `apps/api/.env.example`.
-- `apps/web`: `NEXT_PUBLIC_API_URL` (default `http://localhost:3001`).
+- `apps/web`: `NEXT_PUBLIC_API_URL` (default `http://localhost:3001`) and `NEXT_PUBLIC_ORG_ID` (defaults to the demo org until sessions land). Without it the settings screen and future API reads use the seeded G&M Outdoor tenant.
 
 The API serves every route under the `/api` prefix and enables CORS for `CORS_ORIGIN`.
 
 ## Adding shadcn/ui components
 
-The UI kit lives in `apps/web/src/components/ui` and is configured by `apps/web/components.json`.
+The UI kit lives in `apps/web/components/ui` and is configured by `apps/web/components.json`.
 
 ```bash
 cd apps/web
@@ -98,8 +103,28 @@ until auth lands.
 
 ## Database
 
-The schema lives in `db/`. Create the database, apply the schema, then the
-application role, then run the checks:
+The schema lives in `db/`. A local PostgreSQL 17 runs in Docker:
+
+```bash
+npm run db:up       # start postgres:17 on localhost:5432
+npm run db:migrate  # schema.sql, then roles.sql
+npm run db:test     # invariants and RLS; both roll back
+npm run db:seed     # G&M Outdoor demo tenant, re-runnable
+```
+
+`npm run db:reset` drops the volume and starts clean. The seed rebuilds the
+demo org from scratch, so re-run it after exercising a write action. It also
+copies the receipt images into `apps/api/.data/attachments` under their sha256
+names.
+
+The demo org id is `f1a2b3c4-0000-4000-8000-000000000001`; use it as the
+`x-org-id` header. The API connects as `tradeledger_app`:
+
+```bash
+DATABASE_URL=postgres://tradeledger_app:change-me@localhost:5432/tradeledger
+```
+
+Manual psql against the same database:
 
 ```bash
 psql -d tradeledger -f db/schema.sql

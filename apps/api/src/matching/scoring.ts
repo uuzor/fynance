@@ -38,7 +38,8 @@ export interface ScoreBreakdown {
 
 export type Verdict = 'auto_propose' | 'ask' | 'queue';
 
-const clamp = (value: number) => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
+const clamp = (value: number) =>
+  Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
 
 /** Three days either side of a visit still reads as plausible. */
 export function dateFit(days: number | null): number {
@@ -60,14 +61,26 @@ export function geoFit(distanceKm: number | null): number {
  * 1 while the purchase fits inside the remaining material budget, decaying as
  * it overruns. A job with no estimate is neutral rather than penalised.
  */
-export function amountFit(amountCents: number, budgetCents: number, spentCents: number): number {
+export function amountFit(
+  amountCents: number,
+  budgetCents: number,
+  spentCents: number,
+): number {
   if (budgetCents <= 0) return 0.5;
   const remaining = Math.max(budgetCents - spentCents, 0);
   if (amountCents <= remaining) return 1;
   return clamp(remaining / amountCents);
 }
 
-const STOP_WORDS = new Set(['the', 'and', 'for', 'job', 'install', 'repair', 'service']);
+const STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'job',
+  'install',
+  'repair',
+  'service',
+]);
 
 function tokens(input: string): Set<string> {
   return new Set(
@@ -79,7 +92,10 @@ function tokens(input: string): Set<string> {
 }
 
 /** Cheap stand-in for estimate line matching: vendor text against job title. */
-export function tokenOverlap(left: string | null, right: string | null): number {
+export function tokenOverlap(
+  left: string | null,
+  right: string | null,
+): number {
   if (!left || !right) return 0;
   const a = tokens(left);
   const b = tokens(right);
@@ -113,7 +129,10 @@ export function scoreCandidate(
   return { score: Math.round(score * 10_000) / 10_000, signals };
 }
 
-export function verdict(score: number, thresholds = DEFAULT_THRESHOLDS): Verdict {
+export function verdict(
+  score: number,
+  thresholds = DEFAULT_THRESHOLDS,
+): Verdict {
   if (score >= thresholds.auto) return 'auto_propose';
   if (score >= thresholds.ask) return 'ask';
   return 'queue';

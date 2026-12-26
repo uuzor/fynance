@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
+import { AlertsModule } from '../alerts/alerts.module.js';
 import { ConnectionsModule } from '../connections/connections.module.js';
+import { MatchingModule } from '../matching/matching.module.js';
 import { JobberModule } from '../providers/jobber/jobber.module.js';
 import { SyncController } from './sync.controller.js';
 import { SyncService } from './sync.service.js';
 
 @Module({
-  imports: [JobberModule, ConnectionsModule],
+  imports: [JobberModule, ConnectionsModule, MatchingModule, AlertsModule],
   controllers: [SyncController],
   providers: [SyncService],
   exports: [SyncService],

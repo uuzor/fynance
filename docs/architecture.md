@@ -55,7 +55,7 @@ Both test scripts run in a transaction and roll back, so they are safe against a
 | Costs | `cost_record`, `cost_record_line`, `attachment`, `cost_allocation`, `cost_record_link`, `time_entry` |
 | Channels | `channel_message`, `channel_pending_confirm` |
 | Matching | `match_candidate`, `match_decision` |
-| Output | `job_cost_summary`, `alert`, `alert_config` |
+| Output | `job_cost_summary`, `alert`, `org_settings` |
 | Plumbing | `write_back`, `outbox`, `audit_log` |
 
 ### 3.2 Decisions that matter
@@ -64,7 +64,7 @@ Both test scripts run in a transaction and roll back, so they are safe against a
 
 **Labour is its own table.** A timesheet has minutes, a worker, a start and end; a receipt has a vendor, a total and lines. Forcing both into `cost_record` produces a table where half the columns are always null. `time_entry` stays separate and `job_cost_line` unions the two shapes for reporting.
 
-**One real expense, possibly two rows, joined by `cost_record_link`.** The same $480 supply run arrives as a Jobber expense (amount and date only) and as the QuickBooks purchase or the captured receipt. Both rows are stored, then linked: `cost_record_link(primary, duplicate)` and the duplicate gets `status = 'superseded'` plus `superseded_by_id`. Aggregates skip superseded rows, so the money counts once. The survivor is chosen by evidence, not by arrival order: receipt attachment (2), vendor name (1), QuickBooks source (1), then oldest. Allocations and attachments move to the survivor, because the record with the vendor is usually not the record with the photo. Unlinking restores the record and its cost.
+**One real expense, possibly two rows, joined by `cost_record_link`.** The same $480 supply run arrives as a Jobber expense (amount and date only) and as the QuickBooks purchase or the captured receipt. Both rows are stored, then linked: `cost_record_link(primary, duplicate, state)`. A `proposed` link waits in the review queue; a `confirmed` link gives the duplicate `status = 'superseded'` plus `superseded_by_id`; a `rejected` link leaves both records in normal matching. Aggregates skip superseded rows, so the money counts once. The survivor is chosen by evidence, not by arrival order: receipt attachment (2), vendor name (1), QuickBooks source (1), then oldest. Allocations and attachments move to the survivor, because the record with the vendor is usually not the record with the photo. Unlinking restores the record and its cost.
 
 **Labour needs a rate nobody supplies.** Neither provider returns a loaded hourly cost for a timesheet. Precedence is `time_entry.loaded_rate_cents` (QuickBooks `CostRate` when present) → `worker.loaded_rate_cents` → `org.loaded_rate_cents`. All three are nullable and the view falls back to zero, so "no rate configured" reads as zero cost rather than a guess. A worker rate change reprices that worker's jobs by trigger; an org rate change calls `recompute_org_job_summaries(org_id)` from the settings path.
 
@@ -131,7 +131,9 @@ apps/api/src
 ├── jobs/            job list and cost detail                               [implemented]
 ├── costs/           review queue, allocate, dismiss, dispute, alerts       [implemented]
 ├── channels/        MessageChannel interface, Twilio SMS, WhatsApp, replies [implemented]
-├── matching/        candidate generation, scoring, duplicate detection      [implemented: rules-v1]
+├── matching/        candidate generation, scoring, duplicate detection,
+│                    ingest sweep                                           [implemented: rules-v1]
+├── alerts/          five-rule evaluation, lifecycle, evidence, dedupe       [implemented]
 ├── extraction/      ReceiptExtractor interface, no-op default               [implemented: stub]
 ├── core/            config, logger, telemetry, clock
 ├── tenancy/         org context, RLS session variable, guards
@@ -159,7 +161,7 @@ apps/api/src
 
 Each module owns its tables. Cross-module reads go through a service, not another module's repository.
 
-Implemented today: `db`, `crypto`, `tenancy`, `connections`, `providers/jobber`, `sync`, `webhooks`, `jobs`, `costs`, `channels`, `matching` and the `extraction` contract. `core`, `auth`, `estimates`, `alerts` evaluation, `accounting` and `notifications` are still the target shape.
+Implemented today: `db`, `crypto`, `tenancy`, `connections`, `providers/jobber`, `sync`, `webhooks`, `jobs`, `costs`, `channels`, `matching`, `alerts` evaluation and the `extraction` contract. `core`, `auth`, `estimates`, `accounting` and `notifications` are still the target shape.
 
 ### 4.2 Provider contracts
 
@@ -311,7 +313,7 @@ Reconcile exists because webhooks get dropped and because a delta filter can mis
 
 Deterministic scoring first. The decision log is the training set for whatever replaces it.
 
-**Duplicate check runs first.** Before scoring, `DuplicatesService` looks for another source with the same amount within ±3 days and links the pair. Scoring a record that is already the duplicate of a QuickBooks purchase wastes a question to the technician and risks double counting.
+**Duplicate check runs first.** Before scoring, `DuplicatesService` looks for another source with the same amount within ±3 days and stages the pair as `proposed` in `confirm` mode or `confirmed` in `auto` mode. Scoring a record that is already the duplicate of a QuickBooks purchase wastes a question to the technician and risks double counting.
 
 **Candidate generation.** For each unmatched cost: jobs in the org where at least one holds:
 
@@ -337,31 +339,51 @@ Implemented in `apps/api/src/matching`: `rules-v1` computes `date_fit`, `crew_fi
 
 `score = Σ weight × signal`. Stored on `match_candidate` with the per-signal breakdown in `signals` so a reviewer can see *why*.
 
-**Thresholds** from `alert_config`, defaulting to:
+**Thresholds** from `org_settings`, defaulting to:
 
 - `score >= 0.90` → `auto_propose`: the job is pre-selected, the office still taps once. Never silent.
 - `0.55 <= score < 0.90` → `proposed` with a ranked list.
 - `< 0.55` → stays `unmatched`, visible in the queue, no suggestion.
 
+**Duplicate handling is a setting.** `confirm` (the default) writes a `proposed` link and keeps the item in the queue until someone confirms or rejects it; `auto` supersedes the weaker record immediately.
+
 **Provider links bypass scoring.** When Jobber says `Expense.linkedJob`, or QuickBooks gives a `CustomerRef`/`ProjectRef` on a purchase line, the record is written `matched` with `match_method = 'provider_link'` and confidence 1.0. It still appears in history and can be disputed, but we do not second-guess the source system.
 
 **Learning loop.** Every confirmation, reassignment, split and dismissal writes a `match_decision` row with the candidate snapshot, the features and the model version. At a few thousand decisions, fit a logistic regression on the same features; later, gradient boosting. The schema does not change for that.
 
-### 4.8 Variance and alerts
+### 4.8 Settings
+
+`org_settings` is one row per org and the only place optional behaviour is chosen. `GET /api/settings` returns defaults when the row is absent; `PATCH /api/settings` upserts, validates ranges and cross-field rules, and audits only the fields that changed.
+
+| Field | Drives |
+|---|---|
+| `duplicate_mode`, `duplicate_window_days` | Whether a duplicate waits for confirmation or supersedes the weaker row immediately, and how far apart charges are compared |
+| `auto_propose_enabled`, `auto_propose_threshold`, `ask_threshold` | Matching suggestions from `matching.service.ts` |
+| `unmatched_after_hours`, `receipt_required_above_cents`, `margin_deterioration_pct` | Alert producers |
+| `quiet_hours_start`, `quiet_hours_end`, `reminders_per_day`, `notification_kinds` | Worker nudges and which alerts are muted |
+| `write_off_mode`, `write_off_requires_reason` | What happens to a cost that never finds a job |
+| `batch_mode` | Whether the QuickBooks batch is sent manually or on close |
+| `default_channel`, `sms_enabled`, `whatsapp_enabled` | Where nudges travel; the default must stay enabled |
+
+The settings screen is `apps/web/app/app/settings`, a client component over `apps/web/lib/api.ts`. Until sessions land it uses `NEXT_PUBLIC_ORG_ID`, defaulting to the demo org.
+
+### 4.9 Variance and alerts
 
 Rules evaluated by `alert.evaluate`, each writing an `alert` row with a stable `dedupe_key` so a re-run updates `last_seen_at` instead of duplicating.
 
 | Alert | Condition | Source |
 |---|---|---|
-| `unmatched_expense` | `cost_record` in `unmatched` older than `unmatched_after_hours` | `review_item` |
+| `unmatched_expense` | `cost_record` in `unmatched` older than `unmatched_after_hours`; proposed duplicate links are left to the duplicate rule | `review_item` |
 | `missing_receipt` | cost above `receipt_required_above_cents` with no `attachment` after 48h | join on `attachment.cost_record_id` |
-| `margin_deterioration` | `known_total >= margin_deterioration_pct / 100 * budget` and job not complete | `job_cost_summary` |
-| `unbilled_extra` | labour or material recorded after the latest invoice, or above approved change orders | `job_cost_summary` + `job.invoiced_total_cents` |
-| `duplicate` | same vendor and amount within `duplicate_window_days` across sources, or identical `sha256` | self-join on `cost_record` |
+| `margin_deterioration` | known material or known total has passed `margin_deterioration_pct` of its budget, and the job is not complete | `job_cost_summary` |
+| `unbilled_extra` | known cost is above quote plus approved change orders, or a draft/sent change order is waiting | `job_cost_summary` + `job.invoiced_total_cents` |
+| `duplicate` | a `proposed` `cost_record_link` from ingest; detection uses same amount within `duplicate_window_days` across sources | `cost_record_link` |
 
 Summary recompute is triggered by the database, so the alert worker never computes money itself. That keeps one definition of variance.
 
-### 4.9 Capture flow
+Implemented in `apps/api/src/alerts`: `AlertsService.evaluate` sweeps all five rules, upserts on the stable `dedupe_key`, reopens a resolved alert whose condition is still true, and resolves alerts whose rule no longer matches. It reads thresholds from `org_settings` and skips a rule when `notification_kinds[type]` is false. `POST /api/alerts/evaluate` runs the same sweep manually; sync, capture and cost write paths call it after they commit.
+
+### 4.10 Capture flow
 
 ```text
 POST /api/capture/sessions         → device token, org, presigned PUT for N files
@@ -393,7 +415,7 @@ interface ExtractionResult {
 
 Anything below 0.6 confidence goes to the queue as a draft rather than a pre-filled record. Extraction never invents a total: if the total is missing the record needs a human.
 
-### 4.9.1 Channels: SMS first, WhatsApp second
+### 4.10.1 Channels: SMS first, WhatsApp second
 
 Technician capture is the main input for Jobber-sourced cost, because a Jobber expense carries no vendor and no receipt. Two carriers, one interface.
 
@@ -433,7 +455,7 @@ Details that matter:
 
 iMessage is not buildable: Apple has no open API, Messages for Business runs through approved providers and expects the customer to start the chat, and Mac-based bridges break the terms. iPhone workers use SMS like everyone else.
 
-### 4.10 Write-back
+### 4.11 Write-back
 
 Read-only by default. A cost is written only after an explicit approval, and only when the target connection advertises the capability.
 
@@ -469,18 +491,22 @@ Failure handling:
 
 FSM write-back stays behind a capability flag. If Jobber turns out to have no expense mutation or no attachment path (§7 items 1 and 2 of `docs/integrations.md`), the flag is false and the flow writes to QuickBooks only, keeping the receipt in our vault.
 
-### 4.11 API surface
+### 4.12 API surface
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/jobs` | Job list with cost summary, filter by `review_status` |
-| `GET` | `/api/jobs/:id/costs` | Allocations, timesheets, variance breakdown |
+| `GET` | `/api/jobs` | Job list with cost summary; filter `status` / `review`; `q` searches label, reference, customer and job number |
+| `GET` | `/api/jobs/:id` | Job detail with cost lines, timesheets and allocations |
+| `PATCH` | `/api/jobs/:id` | Rename `display_name` / `reference` only; validated and audited |
 | `GET` | `/api/review` | `review_item` with filters, cursor pagination |
 | `POST` | `/api/cost-records/:id/allocate` | Single job confirm, or `allocations[]` for a split |
 | `POST` | `/api/cost-records/:id/dismiss` | Ignore with reason, writes `match_decision` |
 | `POST` | `/api/cost-records/:id/dispute` | Needs owner attention |
 | `GET` | `/api/alerts` | Open alerts, grouped |
+| `POST` | `/api/alerts/evaluate` | Run the five alert rules and resolve stale alerts |
 | `POST` | `/api/alerts/:id/ack` | Acknowledge |
+| `GET` | `/api/settings` | Effective org settings, defaults when unset |
+| `PATCH` | `/api/settings` | Partial update, validated, audited |
 | `POST` | `/api/connections/:provider/authorize` | Start OAuth with PKCE |
 | `GET` | `/api/oauth/:provider/callback` | Code exchange, connection create |
 | `DELETE` | `/api/connections/:id` | Disconnect and revoke |
@@ -506,7 +532,7 @@ All product routes are org-scoped by guard, which sets `app.org_id` for the tran
 
 The guard currently reads `X-Org-Id`. That is a placeholder for sessions, not an authorization model: it exists so the API can be exercised end to end while auth is unwritten, and it is the reason every query still runs behind row level security rather than behind trust.
 
-### 4.12 Observability
+### 4.13 Observability
 
 | Metric | Why |
 |---|---|
@@ -520,7 +546,7 @@ The guard currently reads `X-Org-Id`. That is a placeholder for sessions, not an
 
 Structured logs carry `org_id`, `connection_id`, `request_id` and the queue job id. Traces propagate `traceparent` through job payloads so one cost can be followed from webhook to write-back.
 
-### 4.13 Security and privacy
+### 4.14 Security and privacy
 
 - Tokens: envelope encryption, per-org data key, key version recorded on `connection_credential`. Rotation writes a new row and audits the change; the old refresh token is never logged, only its hash.
 - Tenant isolation: RLS plus composite foreign keys, verified by test. The API role does not own the tables.
@@ -528,6 +554,32 @@ Structured logs carry `org_id`, `connection_id`, `request_id` and the queue job 
 - Audit: every allocation, dismissal, dispute, write-back approval and connection change writes `audit_log` with before and after.
 - Webhooks: signature verification before parse, replay protection via the dedupe key, and a size limit on the raw body.
 - Least privilege scopes: request only the Jobber and QuickBooks scopes the MVP uses. Adding scopes later forces every connected account to re-authorise (§6.1 of `idea.md`), so the scope set is a one-way door.
+
+### 4.15 Pipeline map and determinism
+
+There is no Mastra dependency, agent runtime, workflow directory or tool registry in this repository. The pipelines are ordinary NestJS services, which is deliberate: provider data, money and matching decisions stay in typed code and SQL. The only model-shaped seam is `ReceiptExtractor`; its default binding returns `null` rather than inventing a total.
+
+| Pipeline | Entry point | Order | Main tools |
+| --- | --- | --- | --- |
+| Jobber pull | `POST /api/connections/:id/sync`, `POST /api/connections/:id/sync/:resource`, Jobber webhook | verify -> inbox row -> sequential pages -> upsert jobs/expenses/timesheets -> `CostIngestService.sweep` after expenses -> `AlertsService.evaluate` | `JobberClient`, `jobber.mapper`, `SyncService`, `CostIngestService`, `AlertsService` |
+| Receipt capture | `/api/webhooks/twilio/sms`, `/api/webhooks/whatsapp` | verify -> dedupe inbound `externalId` -> pending amount/job state -> fetch media -> sha256 store -> extract -> create cost -> duplicates -> matching -> ask/confirm -> alerts | `MessageChannel`, `AttachmentStore`, `ReceiptExtractor`, `DuplicatesService`, `MatchingService`, `AlertsService` |
+| Cost decision | `/api/cost-records/:id/*`, `/api/time-entries/:id/*` | validate -> write row and audit -> rematch corrected cost -> refresh alerts | `CostActionsService`, `CostsService`, `CostIngestService`, `AlertsService` |
+| Alert sweep | `POST /api/alerts/evaluate`, sync and capture hooks | read `org_settings` -> evaluate five rules -> upsert by stable dedupe key -> resolve rules that stopped matching | `AlertsService`, `job_cost_summary`, `org_settings` |
+
+Deterministic parts:
+
+- Money is converted to integer cents once in `jobber.mapper.ts`; date-only values are normalised there too.
+- `parseAmount`, `parseConfirmReply` and the `rules-v1` scorer are pure functions with fixed weights and fixed thresholds from `org_settings`.
+- Duplicate detection is exact amount plus date window plus different source; the primary is chosen by evidence, then oldest, then record id.
+- Candidate ranking is score descending, then job id. Alert, ingest and read queries that use `limit` end with a stable id tie-breaker.
+- `ingest_key`, `cost_record_link` uniqueness and alert dedupe keys make retries idempotent.
+
+Residual nondeterminism:
+
+- Provider page order, network timing and retry backoff affect when rows arrive, not what a row contains.
+- Concurrent syncs and webhooks are not serialised. Row upserts are idempotent, but `sync_run` can show overlapping runs and post-ingest sweeps can interleave.
+- `today()` uses UTC, which is a product decision to revisit when org time zones exist.
+- Replacing `NoopReceiptExtractor` with a model would introduce model variance; keep normalisation, duplicate detection and matching downstream of it deterministic.
 
 ## 5. Decisions and trade-offs
 

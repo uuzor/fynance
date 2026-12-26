@@ -47,6 +47,38 @@ interface CredentialRow {
   key_version: number;
 }
 
+
+export interface ConnectionHealthDto {
+  id: string;
+  name: string;
+  role: string;
+  permission: string;
+  status: string;
+  connectionId: string | null;
+  lastSyncAt: string | null;
+  probes: { label: string; result: string; ok: boolean }[];
+}
+
+interface RunRow {
+  connection_id: string;
+  resource: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  stats: unknown;
+}
+
+interface CountRow {
+  jobs: string;
+  workers: string;
+  on_site: string;
+  purchases: string;
+  vendors: string;
+  writebacks: string;
+  sms_messages: string;
+  whatsapp_messages: string;
+}
+
 export interface ConnectionRow {
   id: string;
   provider: string;
@@ -339,4 +371,163 @@ export class ConnectionsService {
       scopes: payload.scope ? payload.scope.split(' ') : [],
     };
   }
+  /**
+   * Provider health for the connections screen. Probes read counts the adapter
+   * already depends on instead of making live provider calls.
+   */
+  async health(orgId: string): Promise<ConnectionHealthDto[]> {
+    return this.db.withOrg(orgId, async (client) => {
+      const [connections, runs, counts] = await Promise.all([
+        client.query<ConnectionRow>(
+          `select id, provider::text, external_account_id, display_name, status::text, scopes,
+                  last_synced_at
+             from connection
+            order by created_at`,
+        ),
+        client.query<RunRow>(
+          `select distinct on (connection_id, resource)
+                  connection_id, resource, status, started_at, finished_at, stats
+             from sync_run
+            order by connection_id, resource, started_at desc`,
+        ),
+        client.query<CountRow>(
+          `select
+             (select count(*) from job) as jobs,
+             (select count(*) from worker where is_active) as workers,
+             (select count(*) from visit_assignment va
+               join job_visit v on v.id = va.visit_id where v.end_at is null) as on_site,
+             (select count(*) from cost_record where source = 'qbo') as purchases,
+             (select count(*) from vendor) as vendors,
+             (select count(*) from write_back where status in ('sent', 'succeeded')) as writebacks,
+             (select count(*) from channel_message where channel = 'sms') as sms_messages,
+             (select count(*) from channel_message where channel = 'whatsapp') as whatsapp_messages`,
+        ),
+      ]);
+
+      const runMap = new Map(runs.rows.map((row) => [`${row.connection_id}:${row.resource}`, row]));
+      const byProvider = new Map(connections.rows.map((row) => [row.provider, row]));
+      const values = counts.rows[0];
+      const jobber = byProvider.get('jobber');
+      const qbo = byProvider.get('quickbooks');
+      const jobberRuns = jobber
+        ? ['jobs', 'expenses', 'timesheets'].map((resource) => runMap.get(`${jobber.id}:${resource}`))
+        : [];
+      const jobberOk = Boolean(jobber && jobber.status === 'active');
+      const qboOk = Boolean(qbo && qbo.status === 'active');
+      const smsConfigured = Boolean(optionalEnv('TWILIO_ACCOUNT_SID') && optionalEnv('TWILIO_AUTH_TOKEN'));
+      const whatsappConfigured = Boolean(
+        optionalEnv('WHATSAPP_TOKEN') && optionalEnv('WHATSAPP_PHONE_NUMBER_ID'),
+      );
+
+      return [
+        {
+          id: 'jobber',
+          name: 'Jobber',
+          role: 'Jobs, crew, visits and timesheets. Scheduling stays in Jobber.',
+          permission: 'Read jobs, crew and expenses. Never changes your schedule.',
+          status: jobberOk ? 'Connected' : 'Not connected',
+          connectionId: jobber?.id ?? null,
+          lastSyncAt: jobber?.last_synced_at?.toISOString() ?? null,
+          probes: [
+            {
+              label: 'Read jobs',
+              result: `${values.jobs} jobs · ${values.on_site} crew on site`,
+              ok: jobberOk && Number(values.jobs) > 0,
+            },
+            {
+              label: 'Read crew',
+              result: `${values.workers} active crew`,
+              ok: jobberOk && Number(values.workers) > 0,
+            },
+            {
+              label: 'Read timesheets',
+              result: jobberRuns.some((run) => run?.status === 'succeeded')
+                ? 'Last sync succeeded'
+                : 'No successful sync yet',
+              ok: jobberOk && jobberRuns.some((run) => run?.status === 'succeeded'),
+            },
+            {
+              label: 'Write schedule',
+              result: 'Not requested — scheduling stays in Jobber',
+              ok: false,
+            },
+          ],
+        },
+        {
+          id: 'qbo',
+          name: 'QuickBooks Online',
+          role: 'Purchases arrive as card charges. Approved costs go back as one batch.',
+          permission: 'Read purchases. Adds job costs you approve only.',
+          status: qboOk ? 'Connected' : 'Not connected',
+          connectionId: qbo?.id ?? null,
+          lastSyncAt: qbo?.last_synced_at?.toISOString() ?? null,
+          probes: [
+            {
+              label: 'Read purchases',
+              result: `${values.purchases} purchases · ${values.vendors} vendors`,
+              ok: qboOk && Number(values.purchases) > 0,
+            },
+            {
+              label: 'Read vendors',
+              result: `${values.vendors} matched suppliers`,
+              ok: qboOk,
+            },
+            {
+              label: 'Write job costs',
+              result:
+                Number(values.writebacks) > 0
+                  ? `${values.writebacks} completed write-backs`
+                  : 'Batch only · nothing sent yet',
+              ok: qboOk,
+            },
+          ],
+        },
+        {
+          id: 'sms',
+          name: 'Twilio SMS',
+          role: 'Crew capture over SMS. Requires 10DLC registration.',
+          permission: 'Crew opt in with YES. One reminder a day, quiet hours.',
+          status: smsConfigured ? 'Configured' : 'Not configured',
+          connectionId: null,
+          lastSyncAt: null,
+          probes: [
+            {
+              label: 'Credentials',
+              result: smsConfigured ? 'Twilio account and auth token set' : 'TWILIO_* env is incomplete',
+              ok: smsConfigured,
+            },
+            {
+              label: 'Messages received',
+              result: `${values.sms_messages} SMS messages`,
+              ok: Number(values.sms_messages) > 0,
+            },
+          ],
+        },
+        {
+          id: 'whatsapp',
+          name: 'WhatsApp Business',
+          role: 'Owned number and templates for crew capture.',
+          permission: 'Outside 24h needs an approved template.',
+          status: whatsappConfigured ? 'Configured' : 'Not configured',
+          connectionId: null,
+          lastSyncAt: null,
+          probes: [
+            {
+              label: 'Credentials',
+              result: whatsappConfigured
+                ? 'WhatsApp token and phone number set'
+                : 'WHATSAPP_* env is incomplete',
+              ok: whatsappConfigured,
+            },
+            {
+              label: 'Messages received',
+              result: `${values.whatsapp_messages} WhatsApp messages`,
+              ok: Number(values.whatsapp_messages) > 0,
+            },
+          ],
+        },
+      ];
+    });
+  }
+
 }

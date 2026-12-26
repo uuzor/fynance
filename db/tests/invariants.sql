@@ -406,6 +406,62 @@ begin
 end
 $$;
 
+-- A proposed link waits: it must not supersede, and the duplicate stays in
+-- the review queue until somebody confirms it.
+insert into cost_record (id, org_id, source, cost_type, amount_cents, incurred_on, ingest_key)
+values ('99999999-4444-4444-4444-444444444444', '11111111-1111-1111-1111-111111111111',
+        'qbo', 'material', 4200, current_date, 'qbo:purchase:proposed-a'),
+       ('99999999-5555-5555-5555-555555555555', '11111111-1111-1111-1111-111111111111',
+        'fsm', 'material', 4200, current_date, 'jobber:expense:proposed-b');
+
+insert into cost_record_link (org_id, primary_cost_record_id, duplicate_cost_record_id,
+                              state, confidence, detected_by)
+values ('11111111-1111-1111-1111-111111111111',
+        '99999999-4444-4444-4444-444444444444',
+        '99999999-5555-5555-5555-555555555555', 'proposed', 0.8, 'auto');
+
+do $$
+declare v_status cost_status;
+begin
+  select status into v_status from cost_record where id = '99999999-5555-5555-5555-555555555555';
+  if v_status <> 'unmatched' then
+    raise exception 'proposed duplicate was superseded: %', v_status;
+  end if;
+  if not exists (select 1 from review_item where item_id = '99999999-5555-5555-5555-555555555555') then
+    raise exception 'proposed duplicate missing from the review queue';
+  end if;
+end
+$$;
+
+update cost_record_link set state = 'confirmed'
+where duplicate_cost_record_id = '99999999-5555-5555-5555-555555555555';
+
+do $$
+declare v_status cost_status;
+begin
+  select status into v_status from cost_record where id = '99999999-5555-5555-5555-555555555555';
+  if v_status <> 'superseded' then
+    raise exception 'confirmed duplicate was not superseded: %', v_status;
+  end if;
+  if exists (select 1 from review_item where item_id = '99999999-5555-5555-5555-555555555555') then
+    raise exception 'confirmed duplicate still in the review queue';
+  end if;
+end
+$$;
+
+update cost_record_link set state = 'rejected'
+where duplicate_cost_record_id = '99999999-5555-5555-5555-555555555555';
+
+do $$
+declare v_status cost_status;
+begin
+  select status into v_status from cost_record where id = '99999999-5555-5555-5555-555555555555';
+  if v_status <> 'unmatched' then
+    raise exception 'rejected duplicate was not restored: %', v_status;
+  end if;
+end
+$$;
+
 -- Unlinking restores the record and its cost.
 delete from cost_record_link
 where duplicate_cost_record_id = '88888888-8888-8888-8888-888888888888';

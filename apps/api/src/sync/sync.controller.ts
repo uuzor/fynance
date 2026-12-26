@@ -1,4 +1,11 @@
-import { BadRequestException, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { DbService } from '../db/db.service.js';
 import { ConnectionsService } from '../connections/connections.service.js';
 import { OrgGuard, OrgId } from '../tenancy/org-context.js';
@@ -25,7 +32,7 @@ export class SyncController {
         `select id, resource, mode::text, status, started_at, finished_at, stats, error
            from sync_run
           where connection_id = $1
-          order by started_at desc
+          order by started_at desc, id desc
           limit 25`,
         [connectionId],
       );

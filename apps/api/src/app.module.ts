@@ -1,15 +1,20 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { createObserveModule } from '@nestjs/observe';
+import { AlertsModule } from './alerts/alerts.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { AttachmentsModule } from './attachments/attachments.module.js';
 import { ChannelsModule } from './channels/channels.module.js';
 import { CostsModule } from './costs/costs.module.js';
 import { DbModule } from './db/db.module.js';
 import { JobsModule } from './jobs/jobs.module.js';
 import { JobberModule } from './providers/jobber/jobber.module.js';
+import { SettingsModule } from './settings/settings.module.js';
+import { ThreadsModule } from './threads/threads.module.js';
 import { SyncModule } from './sync/sync.module.js';
 import { WebhooksModule } from './webhooks/webhooks.module.js';
+import { WorkersModule } from './workers/workers.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -17,12 +22,17 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     DbModule,
+    AlertsModule,
     ChannelsModule,
     JobberModule,
     SyncModule,
     WebhooksModule,
     JobsModule,
     CostsModule,
+    SettingsModule,
+    WorkersModule,
+    ThreadsModule,
+    AttachmentsModule,
     // Optional telemetry: stays inactive until OBSERVE_APP_KEY is set.
     ObserveModule.forRoot({
       appKey: process.env.OBSERVE_APP_KEY ?? 'YOUR_APP_KEY',

@@ -55,13 +55,20 @@ describe('scoreCandidate', () => {
   });
 
   it('weights sum to one', () => {
-    const total = Object.values(DEFAULT_WEIGHTS).reduce((sum, weight) => sum + weight, 0);
+    const total = Object.values(DEFAULT_WEIGHTS).reduce(
+      (sum, weight) => sum + weight,
+      0,
+    );
     expect(total).toBeCloseTo(1, 5);
   });
 
   it('ranks a same day job above a distant one', () => {
     const near = scoreCandidate(best).score;
-    const far = scoreCandidate({ ...best, daysFromVisit: 6, crewOnSite: false }).score;
+    const far = scoreCandidate({
+      ...best,
+      daysFromVisit: 6,
+      crewOnSite: false,
+    }).score;
     expect(near).toBeGreaterThan(far);
   });
 

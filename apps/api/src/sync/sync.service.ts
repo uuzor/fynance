@@ -1,9 +1,20 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { AlertsService } from '../alerts/alerts.service.js';
 import { DbService } from '../db/db.service.js';
+import { CostIngestService } from '../matching/ingest.service.js';
 import { JobberClient } from '../providers/jobber/jobber.client.js';
-import { mapExpense, mapJob, mapTimesheet, type MappedJob } from '../providers/jobber/jobber.mapper.js';
-import { EXPENSES_QUERY, JOBS_QUERY, TIMESHEETS_QUERY } from '../providers/jobber/jobber.queries.js';
+import {
+  mapExpense,
+  mapJob,
+  mapTimesheet,
+  type MappedJob,
+} from '../providers/jobber/jobber.mapper.js';
+import {
+  EXPENSES_QUERY,
+  JOBS_QUERY,
+  TIMESHEETS_QUERY,
+} from '../providers/jobber/jobber.queries.js';
 import type {
   JobberConnection,
   JobberExpense,
@@ -32,6 +43,8 @@ export class SyncService {
   constructor(
     private readonly db: DbService,
     private readonly jobber: JobberClient,
+    @Optional() private readonly ingest?: CostIngestService,
+    @Optional() private readonly alerts?: AlertsService,
   ) {}
 
   async syncAll(
@@ -40,7 +53,11 @@ export class SyncService {
     mode: SyncMode = 'backfill',
   ): Promise<Record<SyncResource, SyncStats | { error: string }>> {
     const result: Record<string, SyncStats | { error: string }> = {};
-    for (const resource of ['jobs', 'expenses', 'timesheets'] as SyncResource[]) {
+    for (const resource of [
+      'jobs',
+      'expenses',
+      'timesheets',
+    ] as SyncResource[]) {
       try {
         result[resource] = await this.sync(orgId, connectionId, resource, mode);
       } catch (error) {
@@ -51,9 +68,10 @@ export class SyncService {
     }
 
     await this.db.withOrg(orgId, async (client) => {
-      await client.query('update connection set last_synced_at = now() where id = $1', [
-        connectionId,
-      ]);
+      await client.query(
+        'update connection set last_synced_at = now() where id = $1',
+        [connectionId],
+      );
     });
 
     return result;
@@ -67,12 +85,23 @@ export class SyncService {
     mode: SyncMode = 'backfill',
   ): Promise<SyncStats> {
     const runId = await this.startRun(orgId, connectionId, resource, mode);
-    const stats: SyncStats = { fetched: 0, applied: 0, skipped: 0, cost: 0, pages: 0 };
+    const stats: SyncStats = {
+      fetched: 0,
+      applied: 0,
+      skipped: 0,
+      cost: 0,
+      pages: 0,
+    };
 
     try {
       let after: string | null = null;
       for (let page = 0; page < MAX_PAGES; page += 1) {
-        const result = await this.fetchPage(orgId, connectionId, resource, after);
+        const result = await this.fetchPage(
+          orgId,
+          connectionId,
+          resource,
+          after,
+        );
         stats.pages += 1;
         stats.cost += result.cost ?? 0;
         stats.fetched += result.nodes.length;
@@ -90,9 +119,16 @@ export class SyncService {
       }
 
       await this.finishRun(orgId, runId, 'succeeded', stats);
+      await this.afterIngest(orgId, resource);
       return stats;
     } catch (error) {
-      await this.finishRun(orgId, runId, 'failed', stats, (error as Error).message);
+      await this.finishRun(
+        orgId,
+        runId,
+        'failed',
+        stats,
+        (error as Error).message,
+      );
       throw error;
     }
   }
@@ -111,12 +147,9 @@ export class SyncService {
     const variables = { first: PAGE_SIZE, after };
 
     if (resource === 'jobs') {
-      const { data, cost } = await this.jobber.query<{ jobs: JobberConnection<JobberJob> }>(
-        orgId,
-        connectionId,
-        JOBS_QUERY,
-        variables,
-      );
+      const { data, cost } = await this.jobber.query<{
+        jobs: JobberConnection<JobberJob>;
+      }>(orgId, connectionId, JOBS_QUERY, variables);
       return {
         nodes: (data.jobs.edges ?? []).map((edge) => edge.node),
         hasNextPage: data.jobs.pageInfo?.hasNextPage ?? false,
@@ -126,12 +159,9 @@ export class SyncService {
     }
 
     if (resource === 'expenses') {
-      const { data, cost } = await this.jobber.query<{ expenses: JobberConnection<JobberExpense> }>(
-        orgId,
-        connectionId,
-        EXPENSES_QUERY,
-        variables,
-      );
+      const { data, cost } = await this.jobber.query<{
+        expenses: JobberConnection<JobberExpense>;
+      }>(orgId, connectionId, EXPENSES_QUERY, variables);
       return {
         nodes: (data.expenses.edges ?? []).map((edge) => edge.node),
         hasNextPage: data.expenses.pageInfo?.hasNextPage ?? false,
@@ -157,7 +187,8 @@ export class SyncService {
     resource: SyncResource,
     node: unknown,
   ): Promise<boolean> {
-    if (resource === 'jobs') return this.applyJob(client, orgId, mapJob(node as JobberJob));
+    if (resource === 'jobs')
+      return this.applyJob(client, orgId, mapJob(node as JobberJob));
     if (resource === 'expenses') {
       const mapped = mapExpense(node as JobberExpense);
       return mapped ? this.applyExpense(client, orgId, mapped) : false;
@@ -166,7 +197,11 @@ export class SyncService {
     return mapped ? this.applyTimesheet(client, orgId, mapped) : false;
   }
 
-  private async applyJob(client: PoolClient, orgId: string, job: MappedJob): Promise<boolean> {
+  private async applyJob(
+    client: PoolClient,
+    orgId: string,
+    job: MappedJob,
+  ): Promise<boolean> {
     let customerId: string | null = null;
     if (job.client) {
       const customer = await client.query<{ id: string }>(
@@ -253,6 +288,7 @@ export class SyncService {
       ],
     );
     const jobId = row.rows[0].id;
+    await client.query(`select recompute_job_cost_summary($1)`, [jobId]);
 
     for (const visit of job.visits) {
       await client.query(
@@ -263,7 +299,15 @@ export class SyncService {
          on conflict (org_id, source_provider, source_external_id) do update
            set start_at = excluded.start_at, end_at = excluded.end_at, status = excluded.status,
                property_id = excluded.property_id`,
-        [orgId, jobId, visit.externalId, visit.startAt, visit.endAt, visit.status, propertyId],
+        [
+          orgId,
+          jobId,
+          visit.externalId,
+          visit.startAt,
+          visit.endAt,
+          visit.status,
+          propertyId,
+        ],
       );
     }
 
@@ -407,6 +451,25 @@ export class SyncService {
     }
 
     return true;
+  }
+
+  private async afterIngest(
+    orgId: string,
+    resource: SyncResource,
+  ): Promise<void> {
+    try {
+      if (resource === 'expenses' && this.ingest) {
+        await this.ingest.sweep(orgId);
+      }
+      if (this.alerts) {
+        await this.alerts.evaluate(orgId);
+      }
+    } catch (error) {
+      // A failed sweep must not turn a successful provider sync into a failure.
+      this.logger.warn(
+        `${resource} post-ingest work failed: ${(error as Error).message}`,
+      );
+    }
   }
 
   private async startRun(
