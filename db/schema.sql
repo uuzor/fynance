@@ -86,8 +86,12 @@ create table app_user (
   id uuid primary key default gen_random_uuid(),
   email text not null unique,
   name text not null,
+  -- scrypt hash: scrypt$N$r$p$salt$hash (base64url). Never store the password.
+  password_hash text not null,
   created_at timestamptz not null default now()
 );
+
+create unique index app_user_email_lower_idx on app_user (lower(email));
 
 create table membership (
   id uuid primary key default gen_random_uuid(),
@@ -96,6 +100,48 @@ create table membership (
   role member_role not null,
   created_at timestamptz not null default now(),
   unique (org_id, user_id)
+);
+
+-- Opaque browser sessions. The cookie holds a random token; only its SHA-256
+-- hash is stored. A session is pinned to one active org; switching orgs
+-- rotates the token. auth_session is tenant-scoped for RLS, with an explicit
+-- lookup policy so the token can be resolved before the org is known.
+create table auth_session (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references org (id) on delete cascade,
+  user_id uuid not null references app_user (id) on delete cascade,
+  token_hash text not null unique,
+  user_agent text,
+  ip text,
+  created_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  revoked_at timestamptz
+);
+
+create index auth_session_user_idx on auth_session (user_id, revoked_at);
+create index auth_session_expiry_idx on auth_session (expires_at);
+
+-- First-run checklist. Signup creates a pending row; orgs that predate
+-- onboarding have no row and are treated as already complete.
+create table org_onboarding (
+  org_id uuid primary key references org (id) on delete cascade,
+  employee_count int check (employee_count is null or (employee_count > 0 and employee_count <= 100000)),
+  company_status text not null default 'pending'
+    check (company_status in ('pending', 'completed', 'skipped')),
+  company_completed_at timestamptz,
+  jobber_status text not null default 'pending'
+    check (jobber_status in ('pending', 'completed', 'skipped')),
+  quickbooks_status text not null default 'pending'
+    check (quickbooks_status in ('pending', 'completed', 'skipped')),
+  whatsapp_status text not null default 'pending'
+    check (whatsapp_status in ('pending', 'completed', 'skipped')),
+  whatsapp_number text,
+  team_status text not null default 'pending'
+    check (team_status in ('pending', 'completed', 'skipped')),
+  completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
 -- ---------------------------------------------------------------------------
@@ -166,6 +212,8 @@ create table oauth_state (
   provider provider not null,
   code_verifier text not null,
   redirect_uri text not null,
+  -- Where the browser returns after the callback. Always an app-relative path.
+  return_to text not null default '/app/connections',
   created_at timestamptz not null default now(),
   expires_at timestamptz not null default now() + interval '10 minutes'
 );
@@ -252,6 +300,8 @@ create table worker (
   qbo_employee_id text,
   -- E.164 number used to identify the sender on SMS and WhatsApp.
   phone_e164 text,
+  -- Channel the office prefers for invites and reminders.
+  preferred_channel channel_kind not null default 'sms',
   unique (org_id, source_provider, source_external_id)
 );
 
@@ -776,6 +826,8 @@ create trigger connection_set_updated_at before update on connection
   for each row execute function set_updated_at();
 create trigger org_settings_set_updated_at before update on org_settings
   for each row execute function set_updated_at();
+create trigger org_onboarding_set_updated_at before update on org_onboarding
+  for each row execute function set_updated_at();
 
 create function app_current_org() returns uuid
 language sql stable as $$
@@ -1242,3 +1294,16 @@ create policy channel_sender_lookup on worker
 -- policy, then does all writes inside the tenant transaction.
 create policy webhook_intake on connection
   for select using (current_setting('app.webhook_intake', true) = 'on');
+
+-- Session resolution happens before the active org is known. AuthService sets
+-- app.session_lookup inside a single transaction, reads the session by token
+-- hash, then sets app.org_id before any tenant query. These policies are
+-- select-only; they never grant writes.
+create policy auth_session_lookup on auth_session
+  for select using (current_setting('app.session_lookup', true) = 'on');
+
+create policy auth_org_lookup on org
+  for select using (current_setting('app.session_lookup', true) = 'on');
+
+create policy auth_membership_lookup on membership
+  for select using (current_setting('app.session_lookup', true) = 'on');

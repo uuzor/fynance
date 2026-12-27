@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
-import { OrgGuard, OrgId } from '../tenancy/org-context.js';
+import { OrgGuard, OrgId, Roles } from '../tenancy/org-context.js';
 import { SettingsService } from './settings.service.js';
 
 @Controller('settings')
@@ -13,6 +13,7 @@ export class SettingsController {
   }
 
   @Patch()
+  @Roles('owner')
   update(@OrgId() orgId: string, @Body() body: unknown) {
     return this.settings.update(orgId, body);
   }

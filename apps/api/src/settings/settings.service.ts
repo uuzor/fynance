@@ -304,7 +304,7 @@ export class SettingsService {
       const { settings, changed } = normaliseSettingsPatch(body, before);
       if (Object.keys(changed).length === 0) return before;
 
-      // Until sessions exist, attribute the change to the org's most senior member.
+      // Attribute the change to the signed-in session (or fallback for internal calls).
       const actorId = await resolveActorId(client, orgId);
 
       const saved = await client.query<SettingsRow>(

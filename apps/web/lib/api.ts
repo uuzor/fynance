@@ -11,10 +11,11 @@ import type {
 } from './api-types'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'
-const ORG_ID =
-  process.env.NEXT_PUBLIC_ORG_ID ?? 'f1a2b3c4-0000-4000-8000-000000000001'
 
-export const DEMO_ORG_ID = ORG_ID
+/** Kept for mock/design-review fixtures; API requests use the session cookie. */
+export const DEMO_ORG_ID = 'f1a2b3c4-0000-4000-8000-000000000001'
+
+export const UNAUTHORIZED_EVENT = 'fynance:unauthorized'
 
 export type DataSource = 'mock' | 'api'
 
@@ -34,7 +35,6 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
-  headers.set('x-org-id', ORG_ID)
   if (typeof init?.body === 'string' && !headers.has('content-type')) {
     headers.set('content-type', 'application/json')
   }
@@ -44,6 +44,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     response = await fetch(`${API_URL}/api${path}`, {
       ...init,
       cache: 'no-store',
+      credentials: 'include',
       headers,
     })
   } catch {
@@ -52,6 +53,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const payload = await response.json().catch(() => null)
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      path !== '/auth/login' &&
+      path !== '/auth/signup' &&
+      path !== '/auth/logout' &&
+      typeof window !== 'undefined'
+    ) {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    }
     const message =
       payload && typeof payload.message === 'string'
         ? payload.message
@@ -61,6 +71,131 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(message, response.status)
   }
   return payload as T
+}
+
+/* ── Auth and orgs ─────────────────────────────────────────────────────── */
+
+export type MemberRole = 'owner' | 'office' | 'bookkeeper' | 'technician'
+
+export interface AuthUser {
+  id: string
+  email: string
+  name: string
+}
+
+export interface AuthOrg {
+  id: string
+  name: string
+  role: MemberRole
+}
+
+export interface AuthSession {
+  sessionId: string
+  user: AuthUser
+  activeOrg: AuthOrg
+  orgs: AuthOrg[]
+  onboardingCompleted: boolean
+  expiresAt: string
+  lastSeenAt: string
+}
+
+export interface SignupInput {
+  name: string
+  email: string
+  password: string
+  companyName: string
+}
+
+export function login(email: string, password: string): Promise<AuthSession> {
+  return request<AuthSession>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+export function signup(input: SignupInput): Promise<AuthSession> {
+  return request<AuthSession>('/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export function logout(): Promise<void> {
+  return request<void>('/auth/logout', { method: 'POST' })
+}
+
+export function getAuthSession(): Promise<AuthSession> {
+  return request<AuthSession>('/auth/session')
+}
+
+export function switchOrg(orgId: string): Promise<AuthSession> {
+  return request<AuthSession>('/auth/switch-org', {
+    method: 'POST',
+    body: JSON.stringify({ orgId }),
+  })
+}
+
+/* ── Onboarding ────────────────────────────────────────────────────────── */
+
+export type OnboardingStepId = 'company' | 'jobber' | 'quickbooks' | 'whatsapp' | 'team'
+export type OnboardingStepStatus = 'pending' | 'completed' | 'skipped'
+
+export interface OnboardingProviderState {
+  configured: boolean
+  connected: boolean
+  connectionId: string | null
+  displayName: string | null
+  lastSyncedAt: string | null
+}
+
+export interface OnboardingState {
+  orgId: string
+  companyName: string
+  employeeCount: number | null
+  steps: Record<OnboardingStepId, OnboardingStepStatus>
+  providers: {
+    jobber: OnboardingProviderState
+    quickbooks: OnboardingProviderState
+    whatsapp: { configured: boolean; phoneNumber: string | null }
+  }
+  workerCount: number
+  completed: boolean
+  completedAt: string | null
+}
+
+export function getOnboarding(): Promise<OnboardingState> {
+  return request<OnboardingState>('/onboarding')
+}
+
+export function saveOnboardingCompany(input: {
+  companyName?: string
+  employeeCount?: number | null
+}): Promise<OnboardingState> {
+  return request<OnboardingState>('/onboarding/company', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  })
+}
+
+export function skipOnboardingStep(step: OnboardingStepId): Promise<OnboardingState> {
+  return request<OnboardingState>(`/onboarding/steps/${encodeURIComponent(step)}/skip`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function connectWhatsApp(input: { phoneNumber?: string } = {}): Promise<OnboardingState> {
+  return request<OnboardingState>('/onboarding/steps/whatsapp/connect', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export function completeOnboarding(): Promise<OnboardingState> {
+  return request<OnboardingState>('/onboarding/complete', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
 }
 
 export type AlertType =
@@ -331,6 +466,51 @@ export function listWorkers(): Promise<WorkerDto[]> {
   return request<WorkerDto[]>('/workers')
 }
 
+export interface InviteWorkerInput {
+  name: string
+  phone: string
+  channel: 'sms' | 'whatsapp'
+}
+
+export interface WorkerInviteDto {
+  id: string
+  workerId: string
+  channel: ChannelKind
+  delivery: 'sent' | 'logged' | 'failed'
+  body: string
+  at: string
+  error: string | null
+}
+
+export interface InviteWorkerResult {
+  worker: {
+    id: string
+    name: string
+    phone: string
+    channel: ChannelKind
+    status: 'invited'
+  }
+  invite: WorkerInviteDto | null
+  inviteError: string | null
+}
+
+export function inviteWorker(input: InviteWorkerInput): Promise<InviteWorkerResult> {
+  return request<InviteWorkerResult>('/workers', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export function resendWorkerInvite(
+  workerId: string,
+  channel?: ChannelKind,
+): Promise<WorkerInviteDto> {
+  return request<WorkerInviteDto>(`/workers/${encodeURIComponent(workerId)}/invite`, {
+    method: 'POST',
+    body: JSON.stringify(channel ? { channel } : {}),
+  })
+}
+
 export function listThreads(): Promise<ThreadDto[]> {
   return request<ThreadDto[]>('/threads')
 }
@@ -347,6 +527,22 @@ export function getConnectionHealth(): Promise<ConnectionHealthDto[]> {
   return request<ConnectionHealthDto[]>('/connections/health')
 }
 
+export function authorizeJobber(returnTo = '/app/connections'): Promise<{ url: string; state: string }> {
+  return request<{ url: string; state: string }>('/connections/jobber/authorize', {
+    method: 'POST',
+    body: JSON.stringify({ returnTo }),
+  })
+}
+
+export function authorizeQuickBooks(
+  returnTo = '/app/connections',
+): Promise<{ url: string; state: string }> {
+  return request<{ url: string; state: string }>('/connections/quickbooks/authorize', {
+    method: 'POST',
+    body: JSON.stringify({ returnTo }),
+  })
+}
+
 export function attachmentUrl(attachmentId: string): string {
   return `${API_URL}/api/attachments/${encodeURIComponent(attachmentId)}`
 }
@@ -358,7 +554,7 @@ export function attachmentIdFromUrl(url: string): string | null {
 
 export async function fetchAttachment(attachmentId: string, signal?: AbortSignal): Promise<Blob> {
   const response = await fetch(attachmentUrl(attachmentId), {
-    headers: { 'x-org-id': ORG_ID },
+    credentials: 'include',
     signal,
   })
   if (!response.ok) throw new ApiError('Attachment could not be loaded', response.status)
@@ -611,7 +807,7 @@ export function getMonthExport(month: string): Promise<MonthExportDto> {
 
 export async function downloadMonthExportCsv(month: string): Promise<Blob> {
   const response = await fetch(`${API_URL}/api/exports/month?month=${encodeURIComponent(month)}&format=csv`, {
-    headers: { 'x-org-id': ORG_ID },
+    credentials: 'include',
     cache: 'no-store',
   })
   if (!response.ok) {

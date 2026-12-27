@@ -1,6 +1,6 @@
 # Frontend integration plan
 
-Status: Phase 7 complete (Phases 0–7). Phase 8 next. Last updated 27 Dec 2026.
+Status: Phase 8 complete (Phases 0–8). Last updated 27 Dec 2026.
 
 The UX spec in `apps/web` (cloned from `uuzor/jobos-ux-spec`) is a complete, high-fidelity interface driven entirely by mock data in `apps/web/lib/data.ts`. The API in `apps/api` implements the domain core from `idea.md` and `docs/architecture.md` but exposes a thin read surface. This plan connects the two without redesigning the UX.
 
@@ -157,13 +157,28 @@ Verified:
 - Unit tests cover QuickBooks mapping/builders, REST client query/retry/error/request headers, reconciliation summaries and seeded capability gating, write-back eligibility/idempotency/batches, capability and terminal-state worker behaviour, month export aggregation and CSV escaping.
 - Database/integration tests (`db:up`, `db:migrate`, `db:test`, `db:seed`) were not re-run because this environment has no Postgres/Docker runtime; live QuickBooks sandbox calls were not run because no sandbox credentials are available. SQL and write paths were reviewed against `db/schema.sql` and exercised through unit tests with fake clients.
 
-### Phase 8: auth, roles and hardening
-Sessions and roles replacing `X-Org-Id`, owner-only settings changes, org switcher, rate limits, observability, remove `ignoreBuildErrors`, add web lint.
+### Phase 8: auth, roles and hardening — complete
+`X-Org-Id` is gone from the API and browser client. Auth is now opaque sessions pinned to one active org and membership role.
+
+- **Schema**: `app_user.password_hash` (scrypt), `auth_session` (SHA-256 token hash, expiry, revoke, last seen), RLS lookup policies for session resolution and org membership listing. Seed accounts use password `demo1234`, and a second empty org gives the switcher a real target.
+- **Auth**: `POST /api/auth/login` verifies scrypt with constant-time compare (including a dummy hash for unknown emails), creates a session and sets the HttpOnly `fynance_session` cookie (`SameSite=Lax`, `Secure` in production unless overridden). `GET /api/auth/session`, `POST /api/auth/switch-org` (rotates the token) and `POST /api/auth/logout` are implemented. Bearer tokens work for API clients. `OrgGuard` resolves the session, sets org/user/role and request context, and enforces `@Roles(...)`; `PATCH /api/settings` requires `owner`.
+- **Audit attribution**: `resolveActorId` uses the signed-in user from request context, falling back to the senior member only for internal jobs.
+- **Web**: `/login` signs in with email/password; `AuthProvider` + `AuthGuard` protect `/app`, handle 401s and redirect. The account menu shows the real user/role, switches orgs and signs out. Settings is read-only for non-owners. All fetches use `credentials: 'include'`; attachment and CSV downloads no longer send `X-Org-Id`.
+- **Rate limits**: in-process sliding-window limiter keyed by session token or IP, with a tighter login bucket (`RATE_LIMIT_*`); 429 sets `Retry-After` and `X-RateLimit-Remaining`. CORS preflight is exempt.
+- **Observability**: `x-request-id` on responses, structured JSON request logs with request id/org/user/duration, `GET /api/metrics` in Prometheus text (HTTP counters, duration histogram, process gauges; optional `METRICS_TOKEN`).
+- **Build hygiene**: `next.config.mjs` has no `ignoreBuildErrors`; both workspaces lint (`oxlint --type-aware`) and build clean.
+
+Verified:
+
+- `npm test --workspace api` (33 files, 209 tests), `npm run lint` (api and web), `npm run build --workspace api` and `npm run build --workspace web` pass.
+- Unit tests cover password hashing/verification (including both seeded demo hashes), session token extraction, login/session/logout/org-switch rotation, guard auth and role rejection (including owner-only settings metadata), audit actor context, sliding-window limits (IP-keyed login, trailing-slash/case path handling) and login/API buckets, and Prometheus metric/route labelling. `db/tests/rls.sql` adds session-lookup checks: opt-in SELECT-only across `auth_session`/`membership`/`org`, writes denied, and normal tenant isolation once the active org is set.
+- Built API smoke: started on a test port; `/api/health` returns 200 with `x-request-id`, `X-RateLimit-Remaining` and CORS credentials, `/api/auth/session` without a cookie returns 401, and `/api/metrics` renders the recorded requests.
+- Database/integration tests (`db:up`, `db:migrate`, `db:test`, `db:seed`) were not run because this environment has no Postgres/Docker runtime. Browser login against a live Postgres-backed API remains to be exercised when Postgres is available.
 
 ## Verification
 
 - `npm run db:up && npm run db:migrate && npm run db:test && npm run db:seed`
-- API smoke: `GET /api/jobs`, `/api/review`, `/api/alerts`, `/api/connections` with the G&M org header.
+- API smoke: sign in with a seeded account, then `GET /api/jobs`, `/api/review`, `/api/alerts`, `/api/connections` with the session cookie.
 - `npm run build`, `npm run lint`, `npm test`.
 - Each phase adds adapter unit tests and one end-to-end smoke path.
 

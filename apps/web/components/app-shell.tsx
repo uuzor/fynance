@@ -4,12 +4,14 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
   Bell,
+  Check,
   ChevronsLeft,
   ChevronsRight,
   House,
   Inbox,
   Keyboard,
   Layers,
+  LogOut,
   MessagesSquare,
   Moon,
   Plug,
@@ -24,6 +26,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PEOPLE, type Job } from '@/lib/data'
 import { useReadData } from '@/lib/read-data'
+import { useAuth } from '@/lib/auth-context'
 import { cn } from '@/lib/utils'
 import { useQueue, type JobLabel } from './queue-store'
 import { Kbd } from './atoms'
@@ -111,6 +114,39 @@ const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: ['/'], label: 'Search jobs, crew and views' },
 ]
 
+function userInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return '??'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase()
+}
+
+function orgMark(name: string): string {
+  if (name.includes('G&M')) return 'G&M'
+  const words = name.trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return '??'
+  return words
+    .slice(0, 2)
+    .map((word) => word[0])
+    .join('')
+    .toUpperCase()
+}
+
+function roleLabel(role: string | undefined): string {
+  switch (role) {
+    case 'owner':
+      return 'Owner'
+    case 'office':
+      return 'Office'
+    case 'bookkeeper':
+      return 'Bookkeeper'
+    case 'technician':
+      return 'Technician'
+    default:
+      return role ?? 'Member'
+  }
+}
+
 function isActive(pathname: string, href: string) {
   if (href === APP_HOME) return pathname === APP_HOME
   return pathname === href || pathname.startsWith(`${href}/`)
@@ -141,6 +177,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const { openCount, atRisk, notificationsOpen, state } = useQueue()
   const { jobs, threads, workers } = useReadData()
+  const { session } = useAuth()
+  const activeOrgName = session?.activeOrg.name ?? 'G&M Outdoor'
   const [expanded, setExpanded] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -205,7 +243,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             aria-label="JobOS workbench"
           >
             <span className="num flex size-[40px] shrink-0 items-center justify-center rounded-[11px] bg-bone text-2xs font-semibold tracking-[-0.02em] text-ink">
-              G&amp;M
+              {orgMark(activeOrgName)}
             </span>
             {expanded ? (
               <span className="min-w-0 text-left leading-tight">
@@ -336,7 +374,38 @@ function TopBar({
   const router = useRouter()
   const pathname = usePathname()
   const theme = useTheme()
+  const { session, logout, switchOrg, isMock } = useAuth()
+  const [switchingOrg, setSwitchingOrg] = useState<string | null>(null)
+  const [orgError, setOrgError] = useState<string | null>(null)
   const notificationsActive = pathname.startsWith('/app/notifications')
+  const userName = session?.user.name ?? PEOPLE.office.name
+  const activeOrg = session?.activeOrg ?? { id: '', name: 'G&M Outdoor', role: 'office' as const }
+  const orgs = session?.orgs ?? []
+  const initialsText = userInitials(userName)
+
+  async function handleSwitchOrg(orgId: string) {
+    if (switchingOrg || orgId === activeOrg.id) return
+    setSwitchingOrg(orgId)
+    setOrgError(null)
+    try {
+      const next = await switchOrg(orgId)
+      window.location.assign(next.onboardingCompleted ? '/app' : '/onboarding')
+    } catch (cause) {
+      setOrgError(cause instanceof Error ? cause.message : 'Could not switch organization.')
+      setSwitchingOrg(null)
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logout()
+    } catch {
+      // The local session is cleared even if the API is unreachable.
+    } finally {
+      router.replace('/login')
+      router.refresh()
+    }
+  }
 
   return (
     <header className="hair-b relative z-30 flex h-[46px] shrink-0 items-center justify-between gap-2 bg-void px-3 md:h-[56px] md:px-5">
@@ -378,23 +447,60 @@ function TopBar({
             render={
               <button
                 type="button"
-                aria-label={`Account menu for ${PEOPLE.office.name}`}
+                aria-label={`Account menu for ${userName}`}
                 className="focus-ring ml-0.5 inline-flex size-[38px] items-center justify-center rounded-full bg-soft-3 text-xs text-chalk transition-colors hover:bg-soft-4"
               />
             }
           >
-            PR
+            {initialsText}
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-[292px]">
             <div className="flex items-center gap-3 px-3 py-3">
               <span className="num flex size-[40px] shrink-0 items-center justify-center rounded-full bg-soft-3 text-xs text-chalk">
-                PR
+                {initialsText}
               </span>
               <span className="min-w-0 leading-tight">
-                <span className="block truncate text-sm text-snow">{PEOPLE.office.name}</span>
-                <span className="block truncate text-2xs text-fog">{PEOPLE.office.role}</span>
+                <span className="block truncate text-sm text-snow">{userName}</span>
+                <span className="block truncate text-2xs text-fog">
+                  {activeOrg.name} · {roleLabel(activeOrg.role)}
+                </span>
               </span>
             </div>
+            {orgs.length > 1 ? (
+              <>
+                <DropdownMenuSeparator />
+                <div className="px-3 py-2">
+                  <p className="eyebrow px-0.5 pb-1.5 text-steel">Organization</p>
+                  <div className="grid gap-0.5">
+                    {orgs.map((org) => (
+                      <button
+                        key={org.id}
+                        type="button"
+                        disabled={Boolean(switchingOrg)}
+                        onClick={() => void handleSwitchOrg(org.id)}
+                        className={cn(
+                          'focus-ring flex items-center gap-2 rounded-[8px] px-2 py-2 text-left text-sm transition-colors disabled:opacity-60',
+                          org.id === activeOrg.id
+                            ? 'bg-soft-3 text-snow'
+                            : 'text-fog hover:bg-soft hover:text-snow',
+                        )}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{org.name}</span>
+                        <span className="shrink-0 text-2xs text-steel">{roleLabel(org.role)}</span>
+                        {org.id === activeOrg.id ? (
+                          <Check className="size-3.5 shrink-0 text-mint" aria-hidden />
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                  {orgError ? (
+                    <p role="alert" className="px-2 pt-1 text-2xs text-coral">
+                      {orgError}
+                    </p>
+                  ) : null}
+                </div>
+              </>
+            ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
               <DropdownMenuItem className="gap-3 px-3 py-2.5 text-sm" onClick={() => router.push('/app/workers')}>
@@ -437,6 +543,18 @@ function TopBar({
                 <Kbd>?</Kbd>
               </span>
             </DropdownMenuItem>
+            {!isMock ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  className="gap-3 px-3 py-2.5 text-sm"
+                  onClick={() => void handleLogout()}
+                >
+                  <LogOut className="size-4 text-fog" aria-hidden />
+                  Sign out
+                </DropdownMenuItem>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

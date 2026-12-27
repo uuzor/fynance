@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Delete,
   Get,
@@ -16,6 +17,10 @@ import { ConnectionsService } from '../../connections/connections.service.js';
 import { OrgGuard, OrgId } from '../../tenancy/org-context.js';
 import { JobberClient } from './jobber.client.js';
 
+function withStatus(path: string, status: string): string {
+  return `${path}${path.includes('?') ? '&' : '?'}status=${encodeURIComponent(status)}`;
+}
+
 @Controller()
 export class JobberController {
   private readonly logger = new Logger(JobberController.name);
@@ -27,8 +32,8 @@ export class JobberController {
 
   @Post('connections/jobber/authorize')
   @UseGuards(OrgGuard)
-  authorize(@OrgId() orgId: string) {
-    return this.connections.createAuthorization(orgId);
+  authorize(@OrgId() orgId: string, @Body() body: { returnTo?: unknown } | undefined) {
+    return this.connections.createAuthorization(orgId, body?.returnTo);
   }
 
   @Get('connections')
@@ -59,8 +64,9 @@ export class JobberController {
     @Res() response: Response,
   ) {
     const target = optionalEnv('WEB_APP_URL') ?? 'http://localhost:3000';
+    const returnTo = await this.connections.returnToForState(state);
     if (error || !code || !state) {
-      response.redirect(`${target}/settings/connections?status=denied`);
+      response.redirect(`${target}${withStatus(returnTo, 'denied')}`);
       return;
     }
 
@@ -68,12 +74,10 @@ export class JobberController {
       const result = await this.connections.completeAuthorization(code, state, (token) =>
         this.jobber.fetchAccount(token),
       );
-      response.redirect(
-        `${target}/settings/connections?status=connected&connectionId=${result.connectionId}`,
-      );
+      response.redirect(`${target}${withStatus(result.returnTo, 'connected')}`);
     } catch (failure) {
       this.logger.error(`jobber oauth failed: ${(failure as Error).message}`);
-      response.redirect(`${target}/settings/connections?status=error`);
+      response.redirect(`${target}${withStatus(returnTo, 'error')}`);
     }
   }
 }

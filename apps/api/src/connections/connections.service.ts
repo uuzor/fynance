@@ -1,13 +1,38 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { optionalEnv, requireEnv } from '../config/env.js';
 import { TokenCipher } from '../crypto/token-cipher.js';
 import { DbService } from '../db/db.service.js';
+import { markOnboardingStepCompleted } from '../onboarding/step-state.js';
+import { providerConfig } from './provider-config.js';
 
 const AUTHORIZE_URL = 'https://api.getjobber.com/api/oauth/authorize';
 const TOKEN_URL = 'https://api.getjobber.com/api/oauth/token';
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 const QBO_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer';
+const QBO_AUTHORIZE_URL = 'https://appcenter.intuit.com/connect/oauth2';
+const QBO_SCOPE = 'com.intuit.quickbooks.accounting';
+const DEFAULT_RETURN_TO = '/app/connections';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Browser return paths stay app-relative so OAuth cannot become an open redirect. */
+export function normaliseReturnTo(value: unknown): string {
+  if (value === undefined || value === null || value === '') return DEFAULT_RETURN_TO;
+  if (
+    typeof value !== 'string' ||
+    value.length > 300 ||
+    !/^\/(?!\/)[^\s\\]*$/.test(value)
+  ) {
+    throw new BadRequestException('returnTo must be an app-relative path');
+  }
+  return value;
+}
 
 export interface JobberTokens {
   accessToken: string;
@@ -128,7 +153,14 @@ export class ConnectionsService {
   }
 
   /** PKCE S256 plus a single-use state row, so a replayed callback fails. */
-  async createAuthorization(orgId: string): Promise<{ url: string; state: string }> {
+  async createAuthorization(
+    orgId: string,
+    returnToInput?: unknown,
+  ): Promise<{ url: string; state: string }> {
+    if (!providerConfig().jobber) {
+      throw new ServiceUnavailableException('Jobber is not configured on this server');
+    }
+    const returnTo = normaliseReturnTo(returnToInput);
     const nonce = randomBytes(24).toString('hex');
     const verifier = randomBytes(48).toString('base64url');
     const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -137,9 +169,9 @@ export class ConnectionsService {
     await this.db.withOrg(orgId, async (client) => {
       await client.query('delete from oauth_state where expires_at <= now()');
       await client.query(
-        `insert into oauth_state (state, org_id, provider, code_verifier, redirect_uri)
-         values ($1, $2, 'jobber', $3, $4)`,
-        [state, orgId, verifier, this.redirectUri],
+        `insert into oauth_state (state, org_id, provider, code_verifier, redirect_uri, return_to)
+         values ($1, $2, 'jobber', $3, $4, $5)`,
+        [state, orgId, verifier, this.redirectUri, returnTo],
       );
     });
 
@@ -162,15 +194,19 @@ export class ConnectionsService {
     code: string,
     state: string,
     fetchAccount: (accessToken: string) => Promise<{ id: string; name: string | null }>,
-  ): Promise<{ orgId: string; connectionId: string }> {
+  ): Promise<{ orgId: string; connectionId: string; returnTo: string }> {
     const orgId = state.split('.')[0];
     if (!orgId) throw new UnauthorizedException('malformed state');
 
     const pending = await this.db.withOrg(orgId, async (client) => {
-      const result = await client.query<{ code_verifier: string; redirect_uri: string }>(
+      const result = await client.query<{
+        code_verifier: string;
+        redirect_uri: string;
+        return_to: string;
+      }>(
         `delete from oauth_state
           where state = $1 and provider = 'jobber' and expires_at > now()
-          returning code_verifier, redirect_uri`,
+          returning code_verifier, redirect_uri, return_to`,
         [state],
       );
       return result.rows[0] ?? null;
@@ -210,11 +246,145 @@ export class ConnectionsService {
       );
       const id = connection.rows[0].id;
       await this.storeCredential(client, orgId, id, tokens);
+      await markOnboardingStepCompleted(client, orgId, 'jobber');
       return id;
     });
 
     this.logger.log(`jobber connection ${connectionId} active for org ${orgId}`);
-    return { orgId, connectionId };
+    return {
+      orgId,
+      connectionId,
+      returnTo: normaliseReturnTo(pending.return_to),
+    };
+  }
+
+  /**
+   * Read the stored return path before consuming OAuth state, so a denied or
+   * failed callback still sends the browser back to the screen that started it.
+   */
+  async returnToForState(state: string | undefined): Promise<string> {
+    if (!state) return DEFAULT_RETURN_TO;
+    const orgId = state.split('.')[0];
+    if (!orgId || !UUID.test(orgId)) return DEFAULT_RETURN_TO;
+    try {
+      const stored = await this.db.withOrg(orgId, async (client) => {
+        const result = await client.query<{ return_to: string }>(
+          `select return_to from oauth_state where state = $1 limit 1`,
+          [state],
+        );
+        return result.rows[0]?.return_to;
+      });
+      if (
+        typeof stored === 'string' &&
+        stored.length <= 300 &&
+        /^\/(?!\/)[^\s\\]*$/.test(stored)
+      ) {
+        return stored;
+      }
+      return DEFAULT_RETURN_TO;
+    } catch {
+      return DEFAULT_RETURN_TO;
+    }
+  }
+
+  private get quickBooksRedirectUri(): string {
+    return (
+      optionalEnv('QBO_REDIRECT_URI') ??
+      `${optionalEnv('APP_BASE_URL') ?? 'http://localhost:3001'}/api/oauth/quickbooks/callback`
+    );
+  }
+
+  /** QuickBooks Online OAuth2 consent URL with a single-use state row. */
+  async createQuickBooksAuthorization(
+    orgId: string,
+    returnToInput?: unknown,
+  ): Promise<{ url: string; state: string }> {
+    if (!providerConfig().quickbooks) {
+      throw new ServiceUnavailableException('QuickBooks is not configured on this server');
+    }
+    const returnTo = normaliseReturnTo(returnToInput);
+    const nonce = randomBytes(24).toString('hex');
+    const verifier = randomBytes(48).toString('base64url');
+    const state = `${orgId}.${nonce}`;
+    const redirectUri = this.quickBooksRedirectUri;
+
+    await this.db.withOrg(orgId, async (client) => {
+      await client.query('delete from oauth_state where expires_at <= now()');
+      await client.query(
+        `insert into oauth_state (state, org_id, provider, code_verifier, redirect_uri, return_to)
+         values ($1, $2, 'quickbooks', $3, $4, $5)`,
+        [state, orgId, verifier, redirectUri, returnTo],
+      );
+    });
+
+    const url = new URL(QBO_AUTHORIZE_URL);
+    url.searchParams.set('client_id', this.quickBooksClientId);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', QBO_SCOPE);
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('state', state);
+    return { url: url.toString(), state };
+  }
+
+  /** Exchange the QuickBooks code for tokens and store the company connection. */
+  async completeQuickBooksAuthorization(
+    code: string,
+    state: string,
+    realmId: string | undefined,
+  ): Promise<{ orgId: string; connectionId: string; returnTo: string }> {
+    if (!realmId || !/^\d{1,20}$/.test(realmId)) {
+      throw new UnauthorizedException('missing or invalid QuickBooks realmId');
+    }
+    const orgId = state.split('.')[0];
+    if (!orgId) throw new UnauthorizedException('malformed state');
+
+    const pending = await this.db.withOrg(orgId, async (client) => {
+      const result = await client.query<{ redirect_uri: string; return_to: string }>(
+        `delete from oauth_state
+          where state = $1 and provider = 'quickbooks' and expires_at > now()
+          returning redirect_uri, return_to`,
+        [state],
+      );
+      return result.rows[0] ?? null;
+    });
+    if (!pending) throw new UnauthorizedException('unknown or expired state');
+
+    const tokens = await this.exchangeQuickBooksToken({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: pending.redirect_uri,
+    });
+
+    const connectionId = await this.db.withOrg(orgId, async (client) => {
+      const connection = await client.query<{ id: string }>(
+        `insert into connection
+           (org_id, provider, external_account_id, display_name, status, scopes, connected_at)
+         values ($1, 'quickbooks', $2, 'QuickBooks Online', 'active', $3, now())
+         on conflict (org_id, provider, external_account_id) do update
+           set display_name = excluded.display_name,
+               status = 'active',
+               scopes = excluded.scopes,
+               connected_at = coalesce(connection.connected_at, now()),
+               updated_at = now()
+         returning id`,
+        [
+          orgId,
+          realmId,
+          tokens.scopes.length > 0 ? tokens.scopes : [QBO_SCOPE],
+        ],
+      );
+      const id = connection.rows[0].id;
+      await this.storeCredential(client, orgId, id, tokens);
+      await markOnboardingStepCompleted(client, orgId, 'quickbooks');
+      return id;
+    });
+
+    this.logger.log(`quickbooks connection ${connectionId} active for org ${orgId}`);
+    return {
+      orgId,
+      connectionId,
+      returnTo: normaliseReturnTo(pending.return_to),
+    };
   }
 
   async list(orgId: string): Promise<ConnectionRow[]> {

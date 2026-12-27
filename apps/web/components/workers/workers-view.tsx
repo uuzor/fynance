@@ -2,7 +2,8 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
-import { ChevronRight, Mic, QrCode, UserPlus } from 'lucide-react'
+import { ChevronRight, Loader2, Mic, QrCode, TriangleAlert, UserPlus } from 'lucide-react'
+import { ApiError, inviteWorker, resendWorkerInvite } from '@/lib/api'
 import { WORKER_STATUS_TONE, type Worker } from '@/lib/data'
 import { useReadData } from '@/lib/read-data'
 import { cn } from '@/lib/utils'
@@ -16,11 +17,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-
-const UNINVITED = [
-  { name: 'Hank Morales', role: 'Install crew', phone: '+1 (512) 555-0126' },
-  { name: 'Theo Park', role: 'Install crew', phone: '+1 (512) 555-0134' },
-]
 
 const TONE_CLASS: Record<'ok' | 'blue' | 'muted' | 'bad', string> = {
   ok: 'text-mint',
@@ -69,9 +65,35 @@ function ProfileRow({ label, children }: { label: string; children: React.ReactN
 
 function WorkerProfileCard({ worker, hasThread }: { worker: Worker; hasThread: boolean }) {
   const { pushToast } = useQueue()
-  const { findJob } = useReadData()
+  const { findJob, refresh, source } = useReadData()
   const job = worker.onJobId ? findJob(worker.onJobId) : undefined
   const canRemind = worker.status === 'invited' || worker.status === 'opened'
+  const [reminding, setReminding] = useState(false)
+
+  async function sendReminder() {
+    if (reminding) return
+    if (source === 'mock') {
+      pushToast(`Reminder sent to ${worker.name} — one per day, inside quiet hours.`)
+      return
+    }
+    setReminding(true)
+    try {
+      const result = await resendWorkerInvite(
+        worker.id,
+        worker.channel === 'whatsapp' ? 'whatsapp' : 'sms',
+      )
+      pushToast(
+        result.delivery === 'sent'
+          ? `Reminder sent to ${worker.name} via ${result.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}.`
+          : `Reminder for ${worker.name} saved (${result.delivery}).`,
+      )
+      void refresh()
+    } catch (cause) {
+      pushToast(cause instanceof ApiError ? cause.message : `Could not send reminder to ${worker.name}.`)
+    } finally {
+      setReminding(false)
+    }
+  }
 
   return (
     <section aria-label={`${worker.name} profile`} className="surface overflow-hidden rounded-[16px]">
@@ -146,9 +168,11 @@ function WorkerProfileCard({ worker, hasThread }: { worker: Worker; hasThread: b
         {canRemind ? (
           <button
             type="button"
-            className="btn-ghost h-[40px] px-4 text-sm"
-            onClick={() => pushToast(`Reminder sent to ${worker.name} — one per day, inside quiet hours.`)}
+            disabled={reminding}
+            className="btn-ghost h-[40px] px-4 text-sm disabled:opacity-60"
+            onClick={() => void sendReminder()}
           >
+            {reminding ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
             Send reminder
           </button>
         ) : null}
@@ -314,48 +338,148 @@ export function WorkersView() {
 
 function InviteSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { pushToast } = useQueue()
+  const { refresh, source } = useReadData()
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [channel, setChannel] = useState<'sms' | 'whatsapp'>('sms')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    setError(null)
+    if (source === 'mock') {
+      pushToast(`Invite sent to ${name.trim() || 'worker'} via ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}.`)
+      setName('')
+      setPhone('')
+      return
+    }
+    setBusy(true)
+    try {
+      const result = await inviteWorker({ name, phone, channel })
+      const channelLabel = result.worker.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'
+      if (result.invite?.delivery === 'sent') {
+        pushToast(`Invite sent to ${result.worker.name} via ${channelLabel}.`)
+      } else if (result.invite?.delivery === 'logged') {
+        pushToast(
+          `${result.worker.name} added. Invite saved, but ${channelLabel} is not configured on this server yet.`,
+        )
+      } else {
+        pushToast(
+          `${result.worker.name} added, but the invite could not be sent: ${
+            result.inviteError ?? result.invite?.error ?? 'delivery failed'
+          }`,
+        )
+      }
+      setName('')
+      setPhone('')
+      setChannel(result.invite?.channel === 'whatsapp' ? 'whatsapp' : 'sms')
+      setOpenSafely(false)
+      await refresh()
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : 'Could not add this worker.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function setOpenSafely(next: boolean) {
+    onOpenChange(next)
+    if (!next) {
+      setError(null)
+    }
+  }
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={setOpenSafely}>
       <SheetContent
         side="right"
         className="w-full gap-0 border-line-strong bg-graphite p-0 data-[side=right]:w-full sm:max-w-[440px]"
       >
         <SheetHeader className="hair-b gap-1 px-4 py-3.5">
           <Eyebrow>Invite</Eyebrow>
-          <SheetTitle className="text-lg font-medium tracking-[-0.02em] text-snow">Invite from Jobber crew</SheetTitle>
+          <SheetTitle className="text-lg font-medium tracking-[-0.02em] text-snow">Add a field worker</SheetTitle>
           <SheetDescription className="text-sm leading-relaxed text-fog">
-            Pick a person, choose one channel. WhatsApp opens with a pre-filled “Hi”; SMS needs a YES reply to opt in.
+            Add a crew member by phone and choose one channel. They get an opt-in invite; a YES reply opts them in and
+            STOP is always honoured.
           </SheetDescription>
         </SheetHeader>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          <ul className="space-y-2">
-            {UNINVITED.map((p) => (
-              <li key={p.name} className="surface flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] px-3 py-2.5">
-                <span className="min-w-[160px] flex-1">
-                  <span className="block truncate text-sm text-snow">{p.name}</span>
-                  <span className="num block truncate text-2xs text-steel">
-                    {p.role} · {p.phone}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="btn-ghost h-[34px] px-2.5 text-xs"
-                  onClick={() => pushToast(`Invite sent to ${p.name} via WhatsApp.`)}
-                >
-                  WhatsApp
-                </button>
-                <button
-                  type="button"
-                  className="btn-ghost h-[34px] px-2.5 text-xs"
-                  onClick={() => pushToast(`Invite sent to ${p.name} via SMS.`)}
-                >
-                  SMS
-                </button>
-              </li>
-            ))}
-          </ul>
+          {error ? (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2 rounded-[10px] border border-coral/40 bg-coral/[0.07] px-3 py-2.5 text-sm text-chalk"
+            >
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-coral" aria-hidden />
+              <span>{error}</span>
+            </div>
+          ) : null}
+
+          <form onSubmit={(event) => void submit(event)} className="space-y-4">
+            <label className="block text-2xs text-fog">
+              Full name
+              <input
+                type="text"
+                required
+                maxLength={120}
+                disabled={busy}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Hank Morales"
+                className="mt-1.5 block h-[40px] w-full rounded-[10px] border border-line-strong bg-soft px-3 text-sm text-snow outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+              />
+            </label>
+
+            <label className="block text-2xs text-fog">
+              Mobile number
+              <input
+                type="tel"
+                required
+                autoComplete="off"
+                disabled={busy}
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                placeholder="+1 (512) 555-0126"
+                className="num mt-1.5 block h-[40px] w-full rounded-[10px] border border-line-strong bg-soft px-3 text-sm text-snow outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+              />
+            </label>
+
+            <fieldset>
+              <legend className="text-2xs text-fog">Preferred channel</legend>
+              <div className="mt-1.5 inline-flex rounded-[10px] border border-line-strong bg-soft p-0.5">
+                {(['sms', 'whatsapp'] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={channel === option}
+                    onClick={() => setChannel(option)}
+                    className={cn(
+                      'focus-ring h-[32px] rounded-[8px] px-3 text-2xs transition-colors disabled:opacity-60',
+                      channel === option ? 'bg-bone text-ink' : 'text-fog hover:text-snow',
+                    )}
+                  >
+                    {option === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="btn-bone h-[40px] w-full justify-center gap-2 text-sm disabled:opacity-60"
+            >
+              {busy ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden />
+              ) : (
+                <UserPlus className="size-4" aria-hidden />
+              )}
+              {busy ? 'Sending invite…' : 'Add and send invite'}
+            </button>
+          </form>
 
           <div className="hair mt-4 flex items-center gap-3 rounded-[12px] bg-soft-2 p-3">
             <span className="hair inline-flex size-[44px] shrink-0 items-center justify-center rounded-[11px] text-chalk">

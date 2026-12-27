@@ -123,8 +123,12 @@ Org-level unmatched spend is a separate query over `review_item`. The job-level 
 apps/api/src
 ├── db/              pool, tenant transaction (app.org_id), sender lookup   [implemented]
 ├── crypto/          AES-256-GCM token cipher                               [implemented]
-├── tenancy/         X-Org-Id guard, stands in for sessions                 [implemented: temporary]
-├── connections/     Jobber OAuth (PKCE), encrypted tokens, refresh         [implemented]
+├── tenancy/         session guard, role decorator, org/actor context       [implemented]
+├── auth/            scrypt passwords, signup, opaque sessions, org switching [implemented]
+├── onboarding/      first-run checklist, skippable setup steps             [implemented]
+├── security/        in-process sliding-window rate limits                  [implemented]
+├── observability/   request ids, structured logs, Prometheus metrics       [implemented]
+├── connections/     Jobber/QuickBooks OAuth, encrypted tokens, refresh     [implemented]
 ├── providers/jobber client, queries, mapper, schema probe                  [implemented]
 ├── sync/            jobs, expenses, timesheets, sync_run bookkeeping       [implemented]
 ├── webhooks/        signature verify, inbox row, out-of-band processing    [implemented]
@@ -137,7 +141,6 @@ apps/api/src
 ├── extraction/      ReceiptExtractor interface, no-op default               [implemented: stub]
 ├── core/            config, logger, telemetry, clock
 ├── tenancy/         org context, RLS session variable, guards
-├── auth/            sessions, roles: owner, office, bookkeeper, technician
 ├── connections/     OAuth flows, token vault, connection lifecycle, APP_DISCONNECT
 ├── providers/
 │   ├── provider.types.ts        adapter + normaliser contracts
@@ -161,7 +164,7 @@ apps/api/src
 
 Each module owns its tables. Cross-module reads go through a service, not another module's repository.
 
-Implemented today: `db`, `crypto`, `tenancy`, `connections`, `providers/jobber`, `sync`, `webhooks`, `jobs`, `costs`, `channels`, `matching`, `alerts` evaluation and the `extraction` contract. `core`, `auth`, `estimates`, `accounting` and `notifications` are still the target shape.
+Implemented today: `db`, `crypto`, `tenancy`, `auth`, `onboarding`, `security`, `observability`, `connections`, `providers/jobber`, `providers/quickbooks`, `sync`, `webhooks`, `jobs`, `costs`, `channels`, `workers`, `matching`, `alerts` evaluation, `estimates` snapshots, `accounting` write-back/export and the `extraction` contract. `core` and `notifications` are still the target shape.
 
 ### 4.2 Provider contracts
 
@@ -365,7 +368,7 @@ Implemented in `apps/api/src/matching`: `rules-v1` computes `date_fit`, `crew_fi
 | `batch_mode` | Whether the QuickBooks batch is sent manually or on close |
 | `default_channel`, `sms_enabled`, `whatsapp_enabled` | Where nudges travel; the default must stay enabled |
 
-The settings screen is `apps/web/app/app/settings`, a client component over `apps/web/lib/api.ts`. Until sessions land it uses `NEXT_PUBLIC_ORG_ID`, defaulting to the demo org.
+The settings screen is `apps/web/app/app/settings`, a client component over `apps/web/lib/api.ts`. It reads the active org from the session and is read-only for non-owner roles; `PATCH /api/settings` requires the `owner` role.
 
 ### 4.9 Variance and alerts
 
@@ -510,8 +513,18 @@ FSM write-back stays behind a capability flag. If Jobber turns out to have no ex
 | `POST` | `/api/connections/:provider/authorize` | Start OAuth with PKCE |
 | `GET` | `/api/oauth/:provider/callback` | Code exchange, connection create |
 | `DELETE` | `/api/connections/:id` | Disconnect and revoke |
-| `POST` | `/api/connections/jobber/authorize` | Returns the Jobber consent URL and stores PKCE state |
-| `GET` | `/api/oauth/jobber/callback` | Public: code exchange, encrypted token storage |
+| `POST` | `/api/auth/signup` | Create org, owner, settings, onboarding checklist and session |
+| `GET` | `/api/onboarding` | Checklist status, worker count and provider configuration |
+| `PATCH` | `/api/onboarding/company` | Owner: company name and employee count |
+| `POST` | `/api/onboarding/steps/:step/skip` | Owner: skip a pending step |
+| `POST` | `/api/onboarding/steps/whatsapp/connect` | Owner: confirm WhatsApp when server env is configured |
+| `POST` | `/api/onboarding/complete` | Owner: skip remaining steps |
+| `POST` | `/api/workers` | Owner/office: add a manual worker and send an opt-in invite |
+| `POST` | `/api/workers/:id/invite` | Owner/office: resend an invite over SMS or WhatsApp |
+| `POST` | `/api/connections/jobber/authorize` | Returns the Jobber consent URL and stores PKCE state plus `returnTo` |
+| `GET` | `/api/oauth/jobber/callback` | Public: code exchange, encrypted token storage, onboarding completion |
+| `POST` | `/api/connections/quickbooks/authorize` | Returns the Intuit consent URL and stores OAuth state plus `returnTo` |
+| `GET` | `/api/oauth/quickbooks/callback` | Public: code exchange with `realmId`, token storage, onboarding completion |
 | `GET` | `/api/connections` | Connections for the org |
 | `POST` | `/api/connections/:id/sync` | Backfill jobs, expenses and timesheets |
 | `POST` | `/api/connections/:id/sync/:resource` | One resource only |
@@ -530,9 +543,13 @@ FSM write-back stays behind a capability flag. If Jobber turns out to have no ex
 
 All product routes are org-scoped by guard, which sets `app.org_id` for the transaction. The guard is the only place that sets it; repositories never accept an org id from the caller.
 
-The guard currently reads `X-Org-Id`. That is a placeholder for sessions, not an authorization model: it exists so the API can be exercised end to end while auth is unwritten, and it is the reason every query still runs behind row level security rather than behind trust.
+`OrgGuard` resolves an opaque session token from the HttpOnly `fynance_session` cookie or an `Authorization: Bearer` header, loads the active org and membership role from `auth_session`, and checks any `@Roles(...)` requirement (settings updates require `owner`; onboarding mutations require `owner`; worker invites allow `owner` and `office`). `POST /api/auth/signup`, `POST /api/auth/login`, `GET /api/auth/session`, `POST /api/auth/switch-org` and `POST /api/auth/logout` manage sessions; switching orgs rotates the token. Session responses include `onboardingCompleted`, derived from `org_onboarding.completed_at` (orgs without a row predate onboarding and are complete). Every query still runs behind row level security rather than behind trust. The signed-in user is carried in an async request context so audit rows attribute to the real actor.
+
+OAuth state rows carry an app-relative `returnTo` path (default `/app/connections`, or `/onboarding?step=...` during setup) validated on both write and redirect so callbacks cannot become open redirects. Provider callbacks mark the matching `org_onboarding` step complete inside the same transaction that stores the credential.
 
 ### 4.13 Observability
+
+Every response carries `x-request-id`; request logs are structured JSON with `request_id`, `method`, `path`, `route`, `status`, `duration_ms`, `org_id` and `user_id`. `GET /api/metrics` renders Prometheus text (`http_requests_total`, `http_request_duration_ms`, process gauges); set `METRICS_TOKEN` to require a bearer token. Rate limits are enforced in-process (`RATE_LIMIT_*`) with `Retry-After` on 429.
 
 | Metric | Why |
 |---|---|

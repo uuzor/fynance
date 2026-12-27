@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import {
   ApiError,
+  DATA_SOURCE,
   getSettings,
   updateSettings,
   type AlertType,
@@ -26,6 +27,7 @@ import {
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/page-header'
+import { useAuth } from '@/lib/auth-context'
 import { Button } from '@/components/ui/button'
 
 const ALERT_LABELS: Record<AlertType, { title: string; help: string }> = {
@@ -87,6 +89,8 @@ function PageSkeleton() {
 }
 
 export function SettingsView() {
+  const { session } = useAuth()
+  const canEdit = DATA_SOURCE === 'mock' || session?.activeOrg.role === 'owner'
   const [saved, setSaved] = useState<OrgSettings | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [receiptDollars, setReceiptDollars] = useState('50.00')
@@ -229,7 +233,7 @@ export function SettingsView() {
   }
 
   async function save() {
-    if (!payload) return
+    if (!payload || !canEdit) return
     setSaving(true)
     setError(null)
     try {
@@ -278,9 +282,23 @@ export function SettingsView() {
         </div>
       ) : null}
 
+      {!canEdit ? (
+        <div
+          role="status"
+          className="mx-3 mb-4 flex items-start gap-2.5 rounded-[12px] border border-line-strong bg-soft-2 px-4 py-3 text-sm text-chalk sm:mx-5"
+        >
+          <Info className="mt-0.5 size-4 shrink-0 text-fog" aria-hidden />
+          <span>
+            Only an organization owner can change settings. You are signed in as{' '}
+            {session?.activeOrg.role ?? 'a member'}; these options are read-only.
+          </span>
+        </div>
+      ) : null}
+
       {!draft ? (
         <PageSkeleton />
       ) : (
+        <fieldset disabled={!canEdit} className="m-0 min-w-0 border-0 p-0">
         <div className="grid gap-4 px-3 sm:px-5 xl:grid-cols-2">
           <SectionCard
             icon={Copy}
@@ -540,6 +558,7 @@ export function SettingsView() {
             </p>
           </SectionCard>
         </div>
+        </fieldset>
       )}
 
       <div className="sticky bottom-3 z-20 mx-3 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-line-strong bg-void/90 px-4 py-3 backdrop-blur sm:mx-5">
@@ -562,7 +581,7 @@ export function SettingsView() {
             <RotateCcw className="size-4" aria-hidden />
             Reset
           </Button>
-          <Button size="lg" onClick={save} disabled={!dirty || saving || Boolean(invalid)}>
+          <Button size="lg" onClick={save} disabled={!canEdit || !dirty || saving || Boolean(invalid)}>
             {saving ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Save className="size-4" aria-hidden />}
             {saving ? 'Saving' : 'Save changes'}
           </Button>

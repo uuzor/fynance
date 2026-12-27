@@ -213,4 +213,197 @@ $$;
 
 rollback;
 
+-- Session lookup is opt-in, read-only, and resolves auth_session, membership and org.
+begin;
+
+insert into org (id, name) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Org A'),
+  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Org B');
+
+insert into app_user (id, email, name, password_hash) values
+  ('11111111-1111-1111-1111-111111111111', 'a@example.test', 'Alice', 'scrypt$dummy'),
+  ('22222222-2222-2222-2222-222222222222', 'b@example.test', 'Bob', 'scrypt$dummy');
+
+insert into membership (org_id, user_id, role) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '11111111-1111-1111-1111-111111111111', 'owner'),
+  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '22222222-2222-2222-2222-222222222222', 'office');
+
+insert into auth_session (org_id, user_id, token_hash, expires_at) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '11111111-1111-1111-1111-111111111111', 'hash-a', now() + interval '1 day'),
+  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '22222222-2222-2222-2222-222222222222', 'hash-b', now() + interval '1 day');
+
+set local role tradeledger_app;
+set local app.org_id = '';
+set local app.session_lookup = 'off';
+
+do $$
+declare v_sessions int;
+begin
+  select count(*) into v_sessions from auth_session;
+  if v_sessions <> 0 then
+    raise exception 'auth_session lookup leaked without the opt-in flag: % rows', v_sessions;
+  end if;
+end
+$$;
+
+select set_config('app.session_lookup', 'on', true);
+
+do $$
+declare v_sessions int;
+        v_members int;
+        v_orgs int;
+begin
+  select count(*) into v_sessions from auth_session;
+  if v_sessions <> 2 then
+    raise exception 'expected both sessions during lookup, got %', v_sessions;
+  end if;
+
+  select count(*) into v_members from membership;
+  if v_members <> 2 then
+    raise exception 'expected both memberships during lookup, got %', v_members;
+  end if;
+
+  select count(*) into v_orgs from org;
+  if v_orgs <> 2 then
+    raise exception 'expected both orgs during lookup, got %', v_orgs;
+  end if;
+
+  -- Lookup policies are SELECT only, so writes are not granted.
+  update auth_session set revoked_at = now();
+  if found then
+    raise exception 'session lookup must not grant updates';
+  end if;
+
+  begin
+    insert into auth_session (org_id, user_id, token_hash, expires_at)
+    values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '11111111-1111-1111-1111-111111111111',
+            'hash-c', now() + interval '1 day');
+    raise exception 'session lookup must not grant inserts';
+  exception
+    when insufficient_privilege then null;
+  end;
+end
+$$;
+
+-- Once the active org is known, normal tenant isolation still applies.
+select set_config('app.session_lookup', 'off', true);
+select set_config('app.org_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', true);
+
+do $$
+declare v_sessions int;
+        v_members int;
+        v_orgs int;
+begin
+  select count(*) into v_sessions from auth_session;
+  if v_sessions <> 1 then
+    raise exception 'expected 1 visible session in org, got %', v_sessions;
+  end if;
+
+  select count(*) into v_members from membership;
+  if v_members <> 1 then
+    raise exception 'expected 1 visible membership in org, got %', v_members;
+  end if;
+
+  select count(*) into v_orgs from org;
+  if v_orgs <> 1 then
+    raise exception 'expected 1 visible org in org, got %', v_orgs;
+  end if;
+end
+$$;
+
+rollback;
+
 select 'rls ok' as result;
+
+-- Onboarding checklist rows are tenant scoped like every other org table.
+begin;
+
+insert into org (id, name) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Org A'),
+  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Org B');
+
+insert into org_onboarding (org_id, employee_count) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5),
+  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 9);
+
+set local role tradeledger_app;
+set local app.org_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+do $$
+declare v_count int;
+        v_employees int;
+begin
+  select count(*) into v_count from org_onboarding;
+  if v_count <> 1 then
+    raise exception 'expected 1 visible onboarding row, got %', v_count;
+  end if;
+
+  select employee_count into v_employees from org_onboarding;
+  if v_employees <> 5 then
+    raise exception 'expected own onboarding row, got % employees', v_employees;
+  end if;
+
+  update org_onboarding set team_status = 'skipped'
+   where org_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  if found then
+    raise exception 'cross-tenant onboarding update was applied';
+  end if;
+
+  begin
+    insert into org_onboarding (org_id, employee_count)
+    values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 1);
+    raise exception 'cross-tenant onboarding insert was allowed';
+  exception
+    when insufficient_privilege then null;
+  end;
+end
+$$;
+
+rollback;
+
+-- Signup creates a brand new org in a transaction scoped to its generated id.
+begin;
+
+set local role tradeledger_app;
+set local app.org_id = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+insert into org (id, name)
+values ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'New Co');
+
+insert into app_user (id, email, name, password_hash) values
+  ('33333333-3333-3333-3333-333333333333', 'signup@example.test', 'Signup Owner',
+   'scrypt$dummy');
+
+insert into membership (org_id, user_id, role) values
+  ('cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+   '33333333-3333-3333-3333-333333333333', 'owner');
+
+insert into org_settings (org_id, updated_by) values
+  ('cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+   '33333333-3333-3333-3333-333333333333');
+
+insert into org_onboarding (org_id) values
+  ('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+
+insert into auth_session (org_id, user_id, token_hash, expires_at) values
+  ('cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+   '33333333-3333-3333-3333-333333333333', 'signup-hash', now() + interval '1 day');
+
+do $$
+declare v_orgs int;
+        v_members int;
+        v_onboarding int;
+        v_sessions int;
+begin
+  select count(*) into v_orgs from org;
+  select count(*) into v_members from membership;
+  select count(*) into v_onboarding from org_onboarding;
+  select count(*) into v_sessions from auth_session;
+  if v_orgs <> 1 or v_members <> 1 or v_onboarding <> 1 or v_sessions <> 1 then
+    raise exception 'signup bootstrap failed: orgs=% members=% onboarding=% sessions=%',
+      v_orgs, v_members, v_onboarding, v_sessions;
+  end if;
+end
+$$;
+
+rollback;

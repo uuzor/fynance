@@ -16,14 +16,31 @@ insert into org (id, name, timezone, currency, plan, loaded_rate_cents)
 values ('f1a2b3c4-0000-4000-8000-000000000001', 'G&M Outdoor', 'America/Chicago', 'USD',
         'prototype', 4200);
 
-insert into app_user (id, email, name) values
-  ('f1a2b3c4-0000-4000-8000-000000000101', 'priya@gmoutdoor.test', 'Priya Raman'),
-  ('f1a2b3c4-0000-4000-8000-000000000102', 'gabe@gmoutdoor.test',  'Gabe Mercer')
-on conflict (id) do nothing;
+-- Demo login password for both seeded accounts: demo1234
+insert into app_user (id, email, name, password_hash) values
+  ('f1a2b3c4-0000-4000-8000-000000000101', 'priya@gmoutdoor.test', 'Priya Raman',
+   'scrypt$16384$8$1$v3mMJYh0LskJJbWipblXJg$Veuq8dGEs-golXsNb_yqACf10LzfrZjteMj3DA4cT28qhn_yZ48IjvEdWhrWx0EBao4U3sZcbR-IcQXuE3z2PQ'),
+  ('f1a2b3c4-0000-4000-8000-000000000102', 'gabe@gmoutdoor.test',  'Gabe Mercer',
+   'scrypt$16384$8$1$vUCm81cK051XsnUjVWJkcw$u1D4ydzV_xl-mYDbWC7p6JgQwNuJqNloWrvl2BjGfGKtJHgG1QvtZo7tYjoD1SsNndYnwLyoSyJ8yo5AmCHGow')
+on conflict (id) do update set
+  email = excluded.email,
+  name = excluded.name,
+  password_hash = excluded.password_hash;
 
 insert into membership (org_id, user_id, role) values
   ('f1a2b3c4-0000-4000-8000-000000000001', 'f1a2b3c4-0000-4000-8000-000000000101', 'office'),
   ('f1a2b3c4-0000-4000-8000-000000000001', 'f1a2b3c4-0000-4000-8000-000000000102', 'owner');
+
+-- A second, empty org so the org switcher is exercised in the demo fixture.
+insert into org (id, name, timezone, currency, plan, loaded_rate_cents)
+values ('f1a2b3c4-0000-4000-8000-000000000002', 'G&M Outdoor — Hill Country', 'America/Chicago', 'USD',
+        'prototype', 4200)
+on conflict (id) do update set name = excluded.name;
+
+insert into membership (org_id, user_id, role) values
+  ('f1a2b3c4-0000-4000-8000-000000000002', 'f1a2b3c4-0000-4000-8000-000000000101', 'office'),
+  ('f1a2b3c4-0000-4000-8000-000000000002', 'f1a2b3c4-0000-4000-8000-000000000102', 'owner')
+on conflict (org_id, user_id) do update set role = excluded.role;
 
 insert into org_settings (
   org_id, duplicate_mode, duplicate_window_days, auto_propose_enabled,
@@ -35,6 +52,14 @@ insert into org_settings (
   'f1a2b3c4-0000-4000-8000-000000000001', 'confirm', 3, true,
   0.900, 0.550, 24, 5000, 80, '19:00', '07:00', 1, 'write_off', true,
   'manual', 'sms', 'f1a2b3c4-0000-4000-8000-000000000101'
+);
+
+insert into org_onboarding (
+  org_id, employee_count, company_status, company_completed_at, jobber_status,
+  quickbooks_status, whatsapp_status, team_status, completed_at
+) values (
+  'f1a2b3c4-0000-4000-8000-000000000001', 7, 'completed', now(), 'completed',
+  'completed', 'skipped', 'completed', now()
 );
 
 -- Connections and sync history ------------------------------------------------

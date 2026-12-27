@@ -66,6 +66,27 @@ export class DbService implements OnModuleDestroy {
   }
 
   /**
+   * Session resolution before the active org is known. The opt-in flag allows
+   * AuthService to read auth_session and the user's org memberships by token
+   * hash; it then sets app.org_id before any tenant query.
+   */
+  async withSessionLookup<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('begin');
+      await client.query("select set_config('app.session_lookup', 'on', true)");
+      const result = await fn(client);
+      await client.query('commit');
+      return result;
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
    * Webhook intake before the tenant is known. Read-only on `connection`, so
    * the provider account id can be resolved to an org.
    */

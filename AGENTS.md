@@ -25,7 +25,7 @@ Monorepo notes for coding agents.
 - A job keeps its provider `title`/`job_number`; `display_name` and `reference` are the user-editable label and short code. Resolve the label as `display_name → title → job_number`.
 - Money is `bigint` cents everywhere. Convert provider floats once, in the normaliser.
 - Every tenant query goes through `DbService.withOrg`, which sets `app.org_id` for the transaction. Never query a tenant table without it: row level security returns zero rows rather than raising.
-- The only cross-tenant read is `DbService.withChannelLookup`, gated by the `channel_sender_lookup` policy on `worker`. Do not add more.
+- Cross-tenant lookups are narrow, opt-in SELECT policies: `channel_sender_lookup` on `worker` (`withChannelLookup`), `webhook_intake` on `connection`, and session resolution (`withSessionLookup` for `auth_session`, `org`, `membership`). Do not add broader ones.
 - `cost_record_link` stages a duplicate as `proposed`; only a `confirmed` link supersedes the weaker record. Aggregates already skip `superseded_by_id`, so do not filter again in queries.
 
 ## Web data layer
@@ -37,18 +37,21 @@ Monorepo notes for coding agents.
 - Owner flags load with the rest of the read data and persist through `GET /api/jobs/owner-flags` and `POST /api/jobs/:id/flags`.
 - Chat replies use `POST /api/threads/:id/messages`; nudge uses `POST /api/cost-records/:id/nudge`. Both write `channel_message` and `audit_log`. When Twilio or WhatsApp is not configured the message is logged, not sent.
 - Write-off reads `org_settings.write_off_mode` and `write_off_requires_reason`; the UI always sends a reason so a reason-required org keeps working.
-- Receipt images need the `X-Org-Id` header, so render them with `components/attachment-image.tsx`, not a bare `next/image` against `/api/attachments`.
+- Receipt images are fetched with the session cookie, so render them with `components/attachment-image.tsx`, not a bare `next/image` against `/api/attachments`.
+- Auth screens live at `/login`, `/signup` and `/onboarding`; `AuthGuard` sends sessions with `onboardingCompleted=false` to `/onboarding`. The onboarding checklist is owner-editable and skippable, with Jobber/QuickBooks OAuth returning to `/onboarding?step=...` and `POST /api/workers` sending real invites.
 
 ## Backend modules
 
-- `connections` owns OAuth and tokens. Tokens are AES-256-GCM encrypted with `TOKEN_ENCRYPTION_KEY`; never log or return a token.
+- `connections` owns Jobber/QuickBooks OAuth and tokens. Tokens are AES-256-GCM encrypted with `TOKEN_ENCRYPTION_KEY`; never log or return a token. OAuth `state` rows store a validated app-relative `returnTo` path used by both callback redirects.
+- `auth` owns `/api/auth/signup|login|logout|session|switch-org`. Signup creates org, owner membership, `org_settings`, `org_onboarding` and `auth_session` in one `withOrg` transaction. Session responses include `onboardingCompleted`.
+- `onboarding` owns `/api/onboarding` state and step mutations (owner-only writes, skippable). `org_onboarding.completed_at` rolls up when every step is completed or skipped; orgs without a row are treated as complete.
 - `settings` owns `org_settings`. `GET`/`PATCH /api/settings` validate ranges and cross-field rules (ask ≤ auto, default channel enabled), upsert the row, and write only changed fields to `audit_log`. Until sessions land, changes are attributed to the org's most senior member.
 - `jobs` owns job reads, user labels and owner flags. `GET /api/jobs` searches label, reference, customer and job number. `PATCH /api/jobs/:id` changes only `display_name` and `reference`; provider title and job number stay untouched, and only changed fields enter `audit_log`. `owner_flag` is the short owner note pinned to a job; it is not an alert. Job ids are UUIDs.
 - `costs` owns review, allocation and dismissal. `cost-actions.service.ts` owns corrections, write-off, duplicate confirm/reject, time-entry placement and nudges. CostsService audits allocate/dismiss/dispute; every new action writes `audit_log` too.
 - `providers/jobber` owns the GraphQL transport, the query strings and the mapper. Mapping to canonical rows happens only in `jobber.mapper.ts`, so tests stay offline.
 - `sync` upserts jobs, expenses and timesheets. Every row is idempotent on `ingest_key`; a re-sync must never duplicate. After each resource it runs the post-ingest sweep: expenses go through `CostIngestService` (duplicates then matching), then `AlertsService.evaluate` refreshes the five alert rules.
 - `webhooks` verifies `X-Jobber-Hmac-SHA256` over the raw body, writes `webhook_event`, then syncs out of band. Keep the response path free of database work beyond the inbox insert.
-- Product routes use `OrgGuard` and read the org from `X-Org-Id` until auth exists. That header is not authorization: row level security is what protects the data.
+- Product routes use `OrgGuard`, which resolves the opaque session cookie or bearer token and pins the active org. Never trust an org id from the caller; row level security is what protects the data.
 - `bigint` is parsed as a number globally in `db.service.ts`, because every int8 here is cents or minutes.
 - `alerts` owns the five MVP rules. `AlertsService.evaluate` upserts on stable dedupe keys (`unmatched:cost:<id>`, `receipt:cost:<id>`, `margin:job:<id>`, `extra:job:<id>`, `duplicate:link:<primary>:<duplicate>`), resolves rules that stop matching, and reads thresholds from `org_settings`. `notification_kinds[type] = false` mutes that rule.
 - `matching` owns `CostIngestService`, the one entry point for duplicate detection plus scoring. Sync calls `sweep()` after expenses; channel capture and cost corrections call `process()`.
@@ -59,6 +62,7 @@ Monorepo notes for coding agents.
 
 - `apps/api/src/channels` holds one `MessageChannel` interface with Twilio SMS and WhatsApp adapters. Webhooks live at `/api/webhooks/twilio/sms` and `/api/webhooks/whatsapp`; both verify a signature and need no auth.
 - `ChannelsService.sendToWorker` is the office-to-worker path. It inserts the outbound row before delivery, audits the attempt, and degrades to `delivery: 'logged'` when no provider credentials exist.
+- `WorkersService.invite` creates a `manual` worker and calls `sendToWorker`; the worker is kept if delivery fails and the response reports `inviteError`. `resendInvite` reuses the same path.
 - Twilio signs the URL it called, so set `TWILIO_PUBLIC_URL` behind a proxy.
 - `RECEIPT_EXTRACTOR` is bound to `NoopReceiptExtractor`, which returns null so the worker is asked for the total. Replace the binding, not the call sites.
 

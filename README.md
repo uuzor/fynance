@@ -64,9 +64,65 @@ cp apps/api/.env.example apps/api/.env
 ```
 
 - `apps/api`: `PORT` (default `3001`), `CORS_ORIGIN` (comma-separated origins, default `http://localhost:3000`), `DATABASE_URL`, and the `TWILIO_*` / `WHATSAPP_*` settings for receipt capture. See `apps/api/.env.example`.
-- `apps/web`: `NEXT_PUBLIC_API_URL` (default `http://localhost:3001`) and `NEXT_PUBLIC_ORG_ID` (defaults to the demo org until sessions land). Without it the settings screen and future API reads use the seeded G&M Outdoor tenant.
+- `apps/web`: `NEXT_PUBLIC_API_URL` (default `http://localhost:3001`) and `NEXT_PUBLIC_DATA_SOURCE=mock|api`. API mode uses the HttpOnly session cookie from `/login`, `/signup` and onboarding; `NEXT_PUBLIC_ORG_ID` is no longer sent by the browser.
 
-The API serves every route under the `/api` prefix and enables CORS for `CORS_ORIGIN`.
+The API serves every route under the `/api` prefix and enables CORS for `CORS_ORIGIN`
+with credentials so the browser session cookie is sent.
+
+## Sign in
+
+Sessions are opaque random tokens stored as SHA-256 hashes in `auth_session`; the
+browser keeps the token in the HttpOnly `fynance_session` cookie. Every product
+route resolves the active org and role from that session, and row level security
+still scopes the SQL. Seeded demo accounts (password `demo1234`):
+
+| Email | Role | Orgs |
+| --- | --- | --- |
+| `gabe@gmoutdoor.test` | owner | G&M Outdoor, G&M Outdoor — Hill Country |
+| `priya@gmoutdoor.test` | office | G&M Outdoor, G&M Outdoor — Hill Country |
+
+Only an owner can change settings (`PATCH /api/settings`); other roles can read
+them. The account menu switches orgs (rotating the session token) and signs out.
+
+```bash
+curl -c /tmp/fynance.jar -H 'content-type: application/json' \
+  -d '{"email":"gabe@gmoutdoor.test","password":"demo1234"}' \
+  http://localhost:3001/api/auth/login
+curl -b /tmp/fynance.jar http://localhost:3001/api/auth/session
+curl -b /tmp/fynance.jar http://localhost:3001/api/jobs
+```
+
+Requests can also use `Authorization: Bearer <token>` instead of the cookie.
+Limits are in-process sliding windows (`RATE_LIMIT_*`): login and signup attempts
+are capped per IP, and general API traffic per session token or IP. `GET /api/metrics`
+exposes Prometheus counters/histograms (`http_requests_total`,
+`http_request_duration_ms`) plus process gauges; set `METRICS_TOKEN` to require
+`Authorization: Bearer <token>`. Responses carry `x-request-id` and structured
+request logs include `request_id`, `org_id` and `user_id`.
+
+## Sign up and onboarding
+
+New workspaces are created from `/signup` or `POST /api/auth/signup` with `name`,
+`email`, `password` and `companyName`. Signup creates the org, owner membership,
+default `org_settings`, a pending `org_onboarding` checklist row and a session in
+one transaction. A duplicate email returns `409`.
+
+After signup (or a login to an unfinished org) the browser lands on `/onboarding`.
+Every step can be skipped and completed later from Connections or Workers:
+
+| Step | Endpoint | Notes |
+| --- | --- | --- |
+| Company | `PATCH /api/onboarding/company` | Updates org name and employee count |
+| Jobber | `POST /api/connections/jobber/authorize` | OAuth callback marks the step complete |
+| QuickBooks | `POST /api/connections/quickbooks/authorize` | Intuit OAuth callback marks the step complete |
+| WhatsApp | `POST /api/onboarding/steps/whatsapp/connect` | Available when `WHATSAPP_*` env is configured |
+| Team | `POST /api/workers` | Adds a manual worker and sends an SMS/WhatsApp invite |
+| Skip / finish | `POST /api/onboarding/steps/:step/skip`, `POST /api/onboarding/complete` | Skipping never overrides a completed step |
+
+`GET /api/onboarding` returns step statuses, worker count and which providers are
+configured on this server. Onboarding mutations are owner-only. Invites can also
+be sent or resent later from `/app/workers` (`POST /api/workers`,
+`POST /api/workers/:id/invite`).
 
 ## Adding shadcn/ui components
 
@@ -83,23 +139,22 @@ Generate a token key once, then start the consent flow:
 
 ```bash
 openssl rand -base64 32                       # TOKEN_ENCRYPTION_KEY
-curl -X POST -H "x-org-id: <org-uuid>" \
+curl -b /tmp/fynance.jar -X POST \
+  -H 'content-type: application/json' -d '{"returnTo":"/onboarding?step=jobber"}' \
   http://localhost:3001/api/connections/jobber/authorize
 ```
 
 Open the returned URL, approve the app, and the callback stores an encrypted
-access and refresh token. Then:
+access and refresh token and returns the browser to `returnTo` (default
+`/app/connections`). `returnTo` must be an app-relative path. Then:
 
 ```bash
-curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/connections/<id>/sync
-curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/connections/<id>/probe
+curl -b /tmp/fynance.jar -X POST http://localhost:3001/api/connections/<id>/sync
+curl -b /tmp/fynance.jar -X POST http://localhost:3001/api/connections/<id>/probe
 ```
 
 `probe` introspects the Jobber schema and lists any field the adapter expects
 but cannot see. Point the Jobber webhook at `/api/webhooks/jobber`.
-
-`X-Org-Id` is a placeholder for real sessions, so keep the API on localhost
-until auth lands.
 
 ## QuickBooks (Phase 7)
 
@@ -107,13 +162,16 @@ QuickBooks stays read-only from seeded data until `QBO_LIVE_ENABLED=true` and th
 connection has the matching capability flags. Live mode also needs
 `QBO_CLIENT_ID` / `QBO_CLIENT_SECRET` and a stored OAuth credential, plus the
 default payment/expense accounts for write-back (`QBO_PAYMENT_ACCOUNT_ID`,
-`QBO_EXPENSE_ACCOUNT_ID`). See `apps/api/.env.example`.
+`QBO_EXPENSE_ACCOUNT_ID`). Start the consent flow with
+`POST /api/connections/quickbooks/authorize` (optional `returnTo`); Intuit calls
+`GET /api/oauth/quickbooks/callback`, configured as `QBO_REDIRECT_URI` (default
+`APP_BASE_URL/api/oauth/quickbooks/callback`). See `apps/api/.env.example`.
 
 ```bash
-curl -H "x-org-id: <org-uuid>" http://localhost:3001/api/quickbooks/reconciliation
-curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/quickbooks/sync
-curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/write-back/batches
-curl -H "x-org-id: <org-uuid>" "http://localhost:3001/api/exports/month?month=2026-12&format=csv"
+curl -b /tmp/fynance.jar http://localhost:3001/api/quickbooks/reconciliation
+curl -b /tmp/fynance.jar -X POST http://localhost:3001/api/quickbooks/sync
+curl -b /tmp/fynance.jar -X POST http://localhost:3001/api/write-back/batches
+curl -b /tmp/fynance.jar "http://localhost:3001/api/exports/month?month=2026-12&format=csv"
 ```
 
 `POST /api/jobs/:id/close` follows `org_settings.batch_mode`: `manual` only closes
@@ -135,8 +193,8 @@ demo org from scratch, so re-run it after exercising a write action. It also
 copies the receipt images into `apps/api/.data/attachments` under their sha256
 names.
 
-The demo org id is `f1a2b3c4-0000-4000-8000-000000000001`; use it as the
-`x-org-id` header. The API connects as `tradeledger_app`:
+The demo org id is `f1a2b3c4-0000-4000-8000-000000000001`; sign in as one of the
+demo users above to select it. The API connects as `tradeledger_app`:
 
 ```bash
 DATABASE_URL=postgres://tradeledger_app:change-me@localhost:5432/tradeledger

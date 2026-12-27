@@ -1,9 +1,14 @@
 import type { PoolClient } from 'pg';
+import { getRequestContext } from '../observability/request-context.js';
 
 /**
- * Until sessions exist, attribute office actions to the org's most senior member.
+ * Attribute office actions to the signed-in session when one is present.
+ * Internal jobs (webhooks, workers) have no request context and fall back to
+ * the org's most senior member so their audit rows still have an actor.
  */
 export async function resolveActorId(client: PoolClient, orgId: string): Promise<string | null> {
+  const context = getRequestContext();
+  if (context?.userId && context.orgId === orgId) return context.userId;
   const actor = await client.query<{ user_id: string }>(
     `select user_id from membership
       where org_id = $1

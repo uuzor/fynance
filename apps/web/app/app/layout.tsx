@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { AppShell } from '@/components/app-shell'
+import { AuthGuard } from '@/components/auth-guard'
 import { QueueProvider } from '@/components/queue-store'
 import { ReadDataProvider } from '@/lib/read-data'
 
@@ -10,10 +11,12 @@ export const metadata: Metadata = {
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
-    <ReadDataProvider>
-      <QueueProvider>
-        <AppShell>{children}</AppShell>
-      </QueueProvider>
-    </ReadDataProvider>
+    <AuthGuard>
+      <ReadDataProvider>
+        <QueueProvider>
+          <AppShell>{children}</AppShell>
+        </QueueProvider>
+      </ReadDataProvider>
+    </AuthGuard>
   )
 }
