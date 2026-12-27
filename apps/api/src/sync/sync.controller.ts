@@ -4,8 +4,10 @@ import {
   Get,
   Param,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
+import { QuickBooksReconciliationService } from '../accounting/reconciliation.service.js';
 import { DbService } from '../db/db.service.js';
 import { ConnectionsService } from '../connections/connections.service.js';
 import { OrgGuard, OrgId } from '../tenancy/org-context.js';
@@ -18,10 +20,15 @@ export class SyncController {
     private readonly sync: SyncService,
     private readonly connections: ConnectionsService,
     private readonly db: DbService,
+    private readonly reconciliation: QuickBooksReconciliationService,
   ) {}
 
   @Post('connections/:id/sync')
   async run(@OrgId() orgId: string, @Param('id') connectionId: string) {
+    const connection = await this.connections.findConnection(orgId, connectionId);
+    if (connection?.provider === 'quickbooks') {
+      return this.reconciliation.syncAll(orgId, connectionId, 'backfill');
+    }
     return this.sync.syncAll(orgId, connectionId, 'backfill');
   }
 
@@ -46,11 +53,30 @@ export class SyncController {
     @OrgId() orgId: string,
     @Param('id') connectionId: string,
     @Param('resource') resource: string,
+    @Query('mode') requestedMode?: string,
   ) {
+    const mode: SyncMode =
+      requestedMode === 'backfill' ||
+      requestedMode === 'incremental' ||
+      requestedMode === 'reconcile' ||
+      requestedMode === 'webhook'
+        ? requestedMode
+        : 'incremental';
+    const connection = await this.connections.findConnection(orgId, connectionId);
+    if (connection?.provider === 'quickbooks') {
+      if (resource !== 'purchases' && resource !== 'attachables') {
+        throw new BadRequestException('unknown QuickBooks resource');
+      }
+      return this.reconciliation.syncResource(
+        orgId,
+        connectionId,
+        resource,
+        mode,
+      );
+    }
     if (!['jobs', 'expenses', 'timesheets'].includes(resource)) {
       throw new BadRequestException('unknown resource');
     }
-    const mode: SyncMode = 'incremental';
     return this.sync.sync(orgId, connectionId, resource as 'jobs', mode);
   }
 

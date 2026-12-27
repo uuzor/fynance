@@ -1,6 +1,6 @@
 # Frontend integration plan
 
-Status: Phase 5 complete. Phase 6 next. Last updated 26 Dec 2026.
+Status: Phase 7 complete (Phases 0–7). Phase 8 next. Last updated 27 Dec 2026.
 
 The UX spec in `apps/web` (cloned from `uuzor/jobos-ux-spec`) is a complete, high-fidelity interface driven entirely by mock data in `apps/web/lib/data.ts`. The API in `apps/api` implements the domain core from `idea.md` and `docs/architecture.md` but exposes a thin read surface. This plan connects the two without redesigning the UX.
 
@@ -127,11 +127,35 @@ Verified:
 - Alert tests cover all five producers, evidence, dedupe keys, stale resolution and muted rules; ingest tests cover duplicate-before-match, superseded/allocated skips and auto-duplicate short-circuit; matching tests cover the auto-propose switch; duplicate tests cover the configured window, confirm mode and auto mode.
 - Database invariant tests were not re-run because this environment has no Postgres/Docker runtime; SQL was reviewed against `db/schema.sql`.
 
-### Phase 6: estimates and variance realism
-Ingest Jobber line items/quote into `estimate_line`, split material vs labour, keep `job_cost_summary` current as estimates arrive, expose schedule pace and crew-on-site.
+### Phase 6: estimates and variance realism — complete
+Jobber `Job.lineItems` are read with the verified schema fields (`id`, `name`, `description`, `quantity`, `unitCost`, `totalCost`, `unitPrice`, `totalPrice`, `category`), mapped by `category` (`PRODUCT`/`SERVICE`/`PACKAGE`) into `material`/`labour`/`other`, and synced into `estimate_line` as a provider snapshot. A job sync replaces only Jobber-sourced estimate rows; a null line-item connection keeps the existing snapshot while an explicit empty list clears it. The `estimate_line` trigger keeps `job_cost_summary` current.
 
-### Phase 7: QuickBooks read, reconcile and write-back
-QBO adapter for `Purchase`/`Attachable`, reconciliation, `write_back` + `outbox` worker, manual or auto-on-close batch per settings, month export.
+`GET /api/jobs/:id` now returns `estimateLines`, `crewOnSite` and `schedule { visitCount, visitsNote, schedulePct }`. The job dossier renders the Estimate section plus pace and crew-on-site details. The Jobber GraphQL interface was verified against the documented schema before Phase 7; unconfirmed fields were removed from the query, types, mapper and tests.
+
+Verified:
+
+- `npm test --workspace api` (20 files, 134 tests), `npm run lint`, `npm run build --workspace api` and `npm run build --workspace web` pass.
+
+### Phase 7: QuickBooks read, reconcile and write-back — complete
+QuickBooks access stays behind `QBO_LIVE_ENABLED` (default off) and connection `capabilities`; with the flag off no Intuit calls are made and seeded QBO rows are read locally.
+
+API:
+
+- `apps/api/src/providers/quickbooks/`: REST client (`/query`, `/purchase`, `/upload`, attachable download), token access through `ConnectionsService` with refresh, retry/backoff for 429/5xx, `Purchase`/`Attachable` types, paged queries, mappers (vendor, lines, `ProjectRef`/`CustomerRef`, cents, attachable metadata) and Purchase/Attachable builders.
+- Reconciliation (`GET /api/quickbooks/status`, `GET /api/quickbooks/reconciliation`, `POST /api/quickbooks/sync`): live mode pages through `Purchase` and `Attachable`, upserts `cost_record`/`cost_record_line` by `source_external_id`/ingest key, resolves/creates vendors, links jobs via project/customer/job references, stores receipts through `AttachmentStore`, and runs post-ingest matching/alerts. Seeded mode syncs local QBO rows without external calls. `POST /api/connections/:id/sync` is provider-aware; `POST /api/connections/:id/sync/:resource` accepts `purchases` and `attachables` for QuickBooks.
+- Write-back (`apps/api/src/accounting/`): `POST /api/cost-records/:id/allocate` prepares a pending `write_back` when a cost becomes fully allocated. `POST /api/write-back/batches` approves all eligible matched costs into one explicit batch (`manual`) and queues `outbox` rows; `POST /api/outbox/process` runs the worker tick (also callable after retry), and `POST /api/write-back/:id/retry` requeues failed/manual rows. `POST /api/jobs/:id/close` closes a job and, when `org_settings.batch_mode = 'auto_on_close'`, creates and processes that job's batch; in `manual` mode it only closes the job. Write-back uses stable idempotency keys, `Request-Id`, `purchase.create`, receipt `/upload`, attempts, backoff, status transitions (`pending`/`approved`/`sent`/`succeeded`/`failed`/`needs_manual`), outbox `dispatched`/`failed` states and audit rows. With the live flag or capability missing the worker marks work `needs_manual` instead of faking success.
+- Month export (`GET /api/exports/month?month=YYYY-MM&format=json|csv`): costs with allocations and write-back state, written-off items with reasons, jobs closed in the month with summary figures, and QuickBooks batch receipts.
+
+Web:
+
+- Close day sends the real batch via `POST /api/write-back/batches`, shows sending/error feedback and uses the returned batch id instead of a mock success.
+- Close month reads the month export and QuickBooks reconciliation, derives checklist state/details from live data, can trigger an incremental QuickBooks sync, and downloads the CSV export. Mock data source mode keeps the existing design-review fallback.
+
+Verified:
+
+- `npm test --workspace api` (26 files, 179 tests), `npm run lint` (api and web), `npm run build --workspace api` and `npm run build --workspace web` pass.
+- Unit tests cover QuickBooks mapping/builders, REST client query/retry/error/request headers, reconciliation summaries and seeded capability gating, write-back eligibility/idempotency/batches, capability and terminal-state worker behaviour, month export aggregation and CSV escaping.
+- Database/integration tests (`db:up`, `db:migrate`, `db:test`, `db:seed`) were not re-run because this environment has no Postgres/Docker runtime; live QuickBooks sandbox calls were not run because no sandbox credentials are available. SQL and write paths were reviewed against `db/schema.sql` and exercised through unit tests with fake clients.
 
 ### Phase 8: auth, roles and hardening
 Sessions and roles replacing `X-Org-Id`, owner-only settings changes, org switcher, rate limits, observability, remove `ignoreBuildErrors`, add web lint.
@@ -145,6 +169,6 @@ Sessions and roles replacing `X-Org-Id`, owner-only settings changes, org switch
 
 ## Open risks
 
-- QBO sandbox credentials are not available yet; Phase 7 stays behind a capability flag with seeded reads.
+- QBO sandbox credentials are not available yet; Phase 7 stays behind `QBO_LIVE_ENABLED` (default off) with seeded reads and unit-tested fake clients. Verify live Purchase create/upload/idempotency when credentials exist.
 - Duplicate behaviour changes an existing trigger; keep the invariant tests green.
 - Seed data is the shared demo fixture; treat G&M as canonical for design reviews.

@@ -12,6 +12,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { WritebackService } from '../accounting/writeback.service.js';
 import { AlertsService } from '../alerts/alerts.service.js';
 import { CostIngestService } from '../matching/ingest.service.js';
 import { OrgGuard, OrgId } from '../tenancy/org-context.js';
@@ -35,17 +36,23 @@ export class CostsController {
     private readonly actions: CostActionsService,
     @Optional() private readonly alertEvaluator?: AlertsService,
     @Optional() private readonly ingest?: CostIngestService,
+    @Optional() private readonly writeback?: WritebackService,
   ) {}
 
   private async afterWrite<T>(
     orgId: string,
     write: Promise<T>,
     rematchCostRecordId?: string,
+    prepareCostRecordId?: string,
   ): Promise<T> {
     const result = await write;
     try {
       if (rematchCostRecordId && this.ingest) {
         await this.ingest.process(orgId, rematchCostRecordId);
+      }
+      const prepareId = prepareCostRecordId ?? rematchCostRecordId;
+      if (prepareId && this.writeback) {
+        await this.writeback.prepare(orgId, prepareId);
       }
       if (this.alertEvaluator) await this.alertEvaluator.evaluate(orgId);
     } catch (error) {
@@ -90,6 +97,8 @@ export class CostsController {
     return this.afterWrite(
       orgId,
       this.costs.allocate(orgId, costRecordId, allocations, input.note),
+      undefined,
+      costRecordId,
     );
   }
 

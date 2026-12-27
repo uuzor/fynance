@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { Check, TriangleAlert } from 'lucide-react'
 import { CLOSE_DAY_EXTRAS, TODAY, usd, type QueueItem } from '@/lib/data'
@@ -69,6 +70,7 @@ export function CloseDayView() {
       i.status === 'waiting_worker' && /photo|receipt|retake/i.test(`${i.reason} ${i.waitingOn?.question ?? ''}`),
   )
   const extrasDone = CLOSE_DAY_EXTRAS.every((e) => state.changeOrders.includes(e.id))
+  const [sending, setSending] = useState(false)
   const batchDone = Boolean(state.batchSentAt)
   const writtenOff = state.resolutions.filter((r) => r.kind === 'written_off')
 
@@ -106,9 +108,15 @@ export function CloseDayView() {
     pushToast(`Written off — ${usd(item.amount)} will never count again`, !/^[0-9a-f-]{36}$/i.test(item.id))
   }
 
-  const handleSend = () => {
-    sendBatch()
-    pushToast(`Batch sent to QuickBooks · ${matched.count} entries · ${usd(matched.total)}`, false)
+  const handleSend = async () => {
+    if (sending) return
+    setSending(true)
+    try {
+      const result = await sendBatch()
+      pushToast(result.message, false)
+    } finally {
+      setSending(false)
+    }
   }
 
   const preview = [...matched.entries].reverse()
@@ -353,22 +361,27 @@ export function CloseDayView() {
                   style={{ boxShadow: '0 0 0 0.5px var(--mint-ring)' }}
                 >
                   <Check className="size-3" aria-hidden />
-                  Batch #QBO-2212-01 · {matched.count} entries
+                  Batch #{state.batchId ?? 'QBO'} · {matched.count} entries
                 </span>
                 <button
                   type="button"
                   className="btn-quiet h-[36px] px-2 text-2xs text-fog"
                   onClick={() => {
                     recallBatch()
-                    pushToast('Batch recalled in this demo — nothing was written.')
+                    pushToast('Batch view cleared — QuickBooks writes are not recalled from here.')
                   }}
                 >
-                  Recall
+                  Reset view
                 </button>
               </div>
             ) : (
-              <button type="button" className="btn-bone" onClick={handleSend} disabled={matched.count === 0}>
-                Send batch · {matched.count} entries · {usd(matched.total)}
+              <button
+                type="button"
+                className="btn-bone"
+                onClick={() => void handleSend()}
+                disabled={matched.count === 0 || sending}
+              >
+                {sending ? 'Sending batch…' : `Send batch · ${matched.count} entries · ${usd(matched.total)}`}
               </button>
             )}
           </div>

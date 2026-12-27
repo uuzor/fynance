@@ -7,6 +7,7 @@ import { DbService } from '../db/db.service.js';
 const AUTHORIZE_URL = 'https://api.getjobber.com/api/oauth/authorize';
 const TOKEN_URL = 'https://api.getjobber.com/api/oauth/token';
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
+const QBO_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer';
 
 export interface JobberTokens {
   accessToken: string;
@@ -20,6 +21,15 @@ function classifyTokenError(text: string): string | null {
   if (lower.includes('authorization code was not valid')) return 'invalid_grant';
   if (lower.includes('client id and secret do not match')) return 'invalid_client';
   return null;
+}
+
+export class QuickBooksAuthError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
 }
 
 export class JobberAuthError extends Error {
@@ -86,6 +96,7 @@ export interface ConnectionRow {
   display_name: string | null;
   status: string;
   scopes: string[];
+  capabilities?: Record<string, unknown>;
   last_synced_at: Date | null;
 }
 
@@ -230,6 +241,152 @@ export class ConnectionsService {
       );
       return result.rows[0] ?? null;
     });
+  }
+
+  async findConnection(
+    orgId: string,
+    connectionId: string,
+  ): Promise<(ConnectionRow & { capabilities: Record<string, unknown> }) | null> {
+    return this.db.withOrg(orgId, async (client) => {
+      const result = await client.query<
+        ConnectionRow & { capabilities: Record<string, unknown> }
+      >(
+        `select id, provider::text, external_account_id, display_name, status::text, scopes,
+                capabilities, last_synced_at
+           from connection
+          where id = $1
+          limit 1`,
+        [connectionId],
+      );
+      return result.rows[0] ?? null;
+    });
+  }
+
+  async findQuickBooksConnection(
+    orgId: string,
+  ): Promise<(ConnectionRow & { capabilities: Record<string, unknown> }) | null> {
+    return this.db.withOrg(orgId, async (client) => {
+      const result = await client.query<
+        ConnectionRow & { capabilities: Record<string, unknown> }
+      >(
+        `select id, provider::text, external_account_id, display_name, status::text, scopes,
+                capabilities, last_synced_at
+           from connection
+          where provider = 'quickbooks' and status = 'active'
+          order by created_at
+          limit 1`,
+      );
+      return result.rows[0] ?? null;
+    });
+  }
+
+  private get quickBooksClientId(): string {
+    return optionalEnv('QBO_CLIENT_ID') ?? requireEnv('QUICKBOOKS_CLIENT_ID');
+  }
+
+  private get quickBooksClientSecret(): string {
+    return optionalEnv('QBO_CLIENT_SECRET') ?? requireEnv('QUICKBOOKS_CLIENT_SECRET');
+  }
+
+  /** Returns a usable QuickBooks access token, refreshing it near expiry. */
+  async quickbooksAccessToken(orgId: string, connectionId: string): Promise<string> {
+    const credential = await this.db.withOrg(orgId, async (client) => {
+      const result = await client.query<CredentialRow>(
+        `select access_token_ciphertext, refresh_token_ciphertext, access_token_expires_at,
+                key_version
+           from connection_credential
+          where connection_id = $1`,
+        [connectionId],
+      );
+      return result.rows[0] ?? null;
+    });
+    if (!credential) {
+      throw new QuickBooksAuthError(
+        'QuickBooks connection has no credential; seeded reads are used until OAuth is connected',
+        'missing_credential',
+      );
+    }
+
+    const expiresAt = credential.access_token_expires_at?.getTime() ?? 0;
+    const cipher = this.tokenCipher();
+    const refreshToken = credential.refresh_token_ciphertext
+      ? cipher.decrypt(credential.refresh_token_ciphertext)
+      : null;
+
+    if (expiresAt - REFRESH_MARGIN_MS > Date.now()) {
+      return cipher.decrypt(credential.access_token_ciphertext);
+    }
+    if (!refreshToken) {
+      await this.markNeedsReauth(orgId, connectionId);
+      throw new QuickBooksAuthError(
+        'QuickBooks access token expired and no refresh token is stored',
+        'reauth_required',
+      );
+    }
+
+    let tokens: JobberTokens;
+    try {
+      tokens = await this.exchangeQuickBooksToken({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      });
+    } catch (error) {
+      if (error instanceof QuickBooksAuthError && error.code === 'invalid_grant') {
+        await this.markNeedsReauth(orgId, connectionId);
+      }
+      throw error;
+    }
+
+    await this.db.withOrg(orgId, async (client) => {
+      await this.storeCredential(client, orgId, connectionId, {
+        ...tokens,
+        refreshToken: tokens.refreshToken ?? refreshToken,
+      });
+    });
+    this.logger.log(`refreshed QuickBooks token for connection ${connectionId}`);
+    return tokens.accessToken;
+  }
+
+  private async exchangeQuickBooksToken(
+    params:
+      | { grant_type: 'authorization_code'; code: string; redirect_uri: string }
+      | { grant_type: 'refresh_token'; refresh_token: string },
+  ): Promise<JobberTokens> {
+    const basic = Buffer.from(
+      `${this.quickBooksClientId}:${this.quickBooksClientSecret}`,
+    ).toString('base64');
+    const response = await fetch(QBO_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        authorization: `Basic ${basic}`,
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+      },
+      body: new URLSearchParams(params),
+    });
+
+    const text = await response.text();
+    let payload: TokenResponse = {};
+    try {
+      payload = JSON.parse(text) as TokenResponse;
+    } catch {
+      payload = {};
+    }
+    if (!response.ok || !payload.access_token) {
+      const code = payload.error ?? `http_${response.status}`;
+      const detail = payload.error_description ?? (text.slice(0, 200) || 'no body');
+      throw new QuickBooksAuthError(
+        `QuickBooks token request failed (${code}): ${detail}`,
+        code,
+      );
+    }
+    const expiresIn = payload.expires_in ?? 3600;
+    return {
+      accessToken: payload.access_token,
+      refreshToken: payload.refresh_token ?? null,
+      expiresAt: new Date(Date.now() + expiresIn * 1000),
+      scopes: payload.scope ? payload.scope.split(' ') : [],
+    };
   }
 
   /** Returns a usable access token, refreshing it when it is close to expiry. */

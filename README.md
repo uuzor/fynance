@@ -101,6 +101,24 @@ but cannot see. Point the Jobber webhook at `/api/webhooks/jobber`.
 `X-Org-Id` is a placeholder for real sessions, so keep the API on localhost
 until auth lands.
 
+## QuickBooks (Phase 7)
+
+QuickBooks stays read-only from seeded data until `QBO_LIVE_ENABLED=true` and the
+connection has the matching capability flags. Live mode also needs
+`QBO_CLIENT_ID` / `QBO_CLIENT_SECRET` and a stored OAuth credential, plus the
+default payment/expense accounts for write-back (`QBO_PAYMENT_ACCOUNT_ID`,
+`QBO_EXPENSE_ACCOUNT_ID`). See `apps/api/.env.example`.
+
+```bash
+curl -H "x-org-id: <org-uuid>" http://localhost:3001/api/quickbooks/reconciliation
+curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/quickbooks/sync
+curl -X POST -H "x-org-id: <org-uuid>" http://localhost:3001/api/write-back/batches
+curl -H "x-org-id: <org-uuid>" "http://localhost:3001/api/exports/month?month=2026-12&format=csv"
+```
+
+`POST /api/jobs/:id/close` follows `org_settings.batch_mode`: `manual` only closes
+the job, `auto_on_close` also creates and processes that job's batch.
+
 ## Database
 
 The schema lives in `db/`. A local PostgreSQL 17 runs in Docker:

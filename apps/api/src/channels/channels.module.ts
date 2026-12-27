@@ -22,6 +22,6 @@ import { WhatsAppChannel } from './whatsapp.channel.js';
     // Swap for an OCR or vision extractor once one is chosen.
     { provide: RECEIPT_EXTRACTOR, useClass: NoopReceiptExtractor },
   ],
-  exports: [ChannelsService],
+  exports: [ChannelsService, AttachmentStore],
 })
 export class ChannelsModule {}

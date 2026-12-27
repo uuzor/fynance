@@ -364,3 +364,261 @@ export async function fetchAttachment(attachmentId: string, signal?: AbortSignal
   if (!response.ok) throw new ApiError('Attachment could not be loaded', response.status)
   return response.blob()
 }
+
+/* ── Phase 7: QuickBooks reconciliation, batches and month export ───────── */
+
+export interface QuickBooksStatusDto {
+  connected: boolean
+  connectionId: string
+  realmId: string
+  displayName: string | null
+  status: string
+  lastSyncAt: string | null
+  liveEnabled: boolean
+  mode: 'live' | 'seeded'
+  capabilities: {
+    readPurchases: boolean
+    writeExpenses: boolean
+    attachReceipts: boolean
+  }
+}
+
+export interface QuickBooksReconciliationItemDto {
+  id: string
+  externalId: string | null
+  amountCents: number
+  allocatedCents: number
+  incurredOn: string
+  status: string
+  vendor: string | null
+  vendorLinked: boolean
+  qboVendorId: string | null
+  description: string | null
+  hasReceipt: boolean
+  jobId: string | null
+  jobLabel: string | null
+  jobNumber: string | null
+  jobReference: string | null
+  writeBackStatus: string | null
+  writeBackExternalId: string | null
+}
+
+export interface QuickBooksReconciliationDto {
+  connectionId: string
+  realmId: string
+  liveEnabled: boolean
+  mode: 'live' | 'seeded'
+  generatedAt: string
+  summary: {
+    purchases: number
+    matchedToJob: number
+    unmatched: number
+    missingReceipts: number
+    vendors: number
+    vendorLinked: number
+  }
+  lastSync: {
+    resource: string
+    status: string
+    startedAt: string
+    finishedAt: string | null
+    stats: Record<string, unknown>
+    error: string | null
+  } | null
+  items: QuickBooksReconciliationItemDto[]
+}
+
+export interface QuickBooksBatchItemDto {
+  writeBackId: string
+  costRecordId: string
+  costRecordStatus: string | null
+  writeBackStatus: string
+  outboxStatus: string
+  externalId: string | null
+  amountCents: number | null
+  vendor: string | null
+  incurredOn: string | null
+  lastError: string | null
+  attempts: number
+}
+
+export interface QuickBooksBatchDto {
+  batchId: string
+  trigger: string | null
+  status: 'empty' | 'queued' | 'in_progress' | 'succeeded' | 'needs_attention'
+  entries: number
+  pending: number
+  approved: number
+  sent: number
+  succeeded: number
+  failed: number
+  needsManual: number
+  totalCents: number
+  succeededCents: number
+  quickBooksIds: string[]
+  createdAt: string | null
+  items: QuickBooksBatchItemDto[]
+}
+
+export interface QuickBooksBatchResponse {
+  batchId: string | null
+  trigger: 'manual' | 'auto_on_close'
+  approved: number
+  skipped: number
+  capability: {
+    live: boolean
+    writeExpenses: boolean
+    attachReceipts: boolean
+  }
+  items: Array<{ writeBackId: string; costRecordId: string; status: string }>
+  batch: QuickBooksBatchDto | null
+  processed: {
+    claimed: number
+    succeeded: number
+    retrying: number
+    failed: number
+    needsManual: number
+    skipped: number
+  } | null
+}
+
+export interface MonthExportDto {
+  month: string
+  period: { start: string; end: string }
+  generatedAt: string
+  summary: {
+    costRecords: number
+    allocatedCents: number
+    writtenOff: number
+    writtenOffCents: number
+    closedJobs: number
+    batches: number
+    succeededCents: number
+    missingBatches: boolean
+  }
+  costs: Array<{
+    id: string
+    incurredOn: string
+    amountCents: number
+    allocatedCents: number
+    vendor: string | null
+    description: string | null
+    status: string
+    source: string | null
+    sourceProvider: string | null
+    sourceExternalId: string | null
+    jobId: string | null
+    jobLabel: string | null
+    jobNumber: string | null
+    reference: string | null
+    writeBackStatus: string | null
+    quickBooksId: string | null
+    reason: string | null
+  }>
+  writtenOff: Array<{
+    id: string
+    incurredOn: string
+    amountCents: number
+    vendor: string | null
+    description: string | null
+    reason: string | null
+  }>
+  closedJobs: Array<{
+    id: string
+    jobNumber: string | null
+    reference: string | null
+    label: string
+    status: string
+    completedOn: string | null
+    budgetCents: number
+    knownCents: number
+    varianceCents: number
+    marginPct: number | null
+  }>
+  batches: Array<{
+    batchId: string
+    trigger: string | null
+    createdAt: string
+    entries: number
+    succeeded: number
+    needsAttention: number
+    totalCents: number
+    succeededCents: number
+    quickBooksIds: string[]
+  }>
+}
+
+export function getQuickBooksStatus(): Promise<QuickBooksStatusDto> {
+  return request<QuickBooksStatusDto>('/quickbooks/status')
+}
+
+export function runQuickBooksSync(
+  mode: 'backfill' | 'incremental' | 'reconcile' | 'webhook' = 'backfill',
+): Promise<unknown> {
+  return request('/quickbooks/sync', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  })
+}
+
+export function getQuickBooksReconciliation(): Promise<QuickBooksReconciliationDto> {
+  return request<QuickBooksReconciliationDto>('/quickbooks/reconciliation')
+}
+
+export function sendQuickBooksBatch(
+  options: { jobId?: string; costRecordIds?: string[]; process?: boolean } = {},
+): Promise<QuickBooksBatchResponse> {
+  return request<QuickBooksBatchResponse>('/write-back/batches', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(options.jobId ? { jobId: options.jobId } : {}),
+      ...(options.costRecordIds ? { costRecordIds: options.costRecordIds } : {}),
+      ...(options.process === false ? { process: false } : {}),
+    }),
+  })
+}
+
+export function processOutbox(limit = 25): Promise<{
+  claimed: number
+  succeeded: number
+  retrying: number
+  failed: number
+  needsManual: number
+  skipped: number
+}> {
+  return request('/outbox/process', {
+    method: 'POST',
+    body: JSON.stringify({ limit }),
+  })
+}
+
+export function closeJob(jobId: string): Promise<{
+  job: { id: string; status: string; completedAt: string | null }
+  batchMode: 'manual' | 'auto_on_close'
+  batchId: string | null
+  batch: QuickBooksBatchDto | null
+  batchError: string | null
+}> {
+  return request(`/jobs/${encodeURIComponent(jobId)}/close`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function getMonthExport(month: string): Promise<MonthExportDto> {
+  return request<MonthExportDto>(`/exports/month?month=${encodeURIComponent(month)}`)
+}
+
+export async function downloadMonthExportCsv(month: string): Promise<Blob> {
+  const response = await fetch(`${API_URL}/api/exports/month?month=${encodeURIComponent(month)}&format=csv`, {
+    headers: { 'x-org-id': ORG_ID },
+    cache: 'no-store',
+  })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null)
+    const message =
+      payload && typeof payload.message === 'string' ? payload.message : `Export failed with ${response.status}`
+    throw new ApiError(message, response.status)
+  }
+  return response.blob()
+}

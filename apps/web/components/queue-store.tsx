@@ -25,12 +25,14 @@ import {
   allocateCost,
   allocateTimeEntry,
   ApiError,
+  DATA_SOURCE,
   confirmDuplicate,
   correctCost,
   dismissCost,
   dismissTimeEntry,
   nudgeCost,
   rejectDuplicate,
+  sendQuickBooksBatch,
   writeOffCost,
   writeOffTimeEntry,
   type CostCorrectionInput,
@@ -96,6 +98,12 @@ export interface MatchedSummary {
   entries: MatchedEntry[]
 }
 
+export interface SendBatchResult {
+  ok: boolean
+  batchId: string | null
+  message: string
+}
+
 interface Toast {
   id: number
   text: string
@@ -109,6 +117,7 @@ interface State {
   corrections: Correction[]
   snoozed: string[]
   batchSentAt: string | null
+  batchId: string | null
   changeOrders: string[]
   ownerFlags: OwnerFlag[]
   jobLabels: Record<string, JobLabel>
@@ -121,6 +130,7 @@ const initialState: State = {
   corrections: [],
   snoozed: [],
   batchSentAt: null,
+  batchId: null,
   changeOrders: [],
   ownerFlags: [],
   jobLabels: {},
@@ -219,7 +229,7 @@ interface QueueContextValue {
   correctField: (itemId: string, field: 'vendor' | 'amount' | 'date', value: string) => void
   snoozeNotification: (id: string) => void
   raiseChangeOrder: (id: string) => void
-  sendBatch: () => void
+  sendBatch: () => Promise<SendBatchResult>
   recallBatch: () => void
   addOwnerFlag: (jobId: string, text: string) => Promise<boolean>
   nudge: (itemId: string) => Promise<void>
@@ -519,12 +529,56 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     )
   }, [])
 
-  const sendBatch = useCallback(() => {
-    setState((prev) => ({ ...prev, batchSentAt: TODAY.nowLabel }))
+  const sendBatch = useCallback(async (): Promise<SendBatchResult> => {
+    if (DATA_SOURCE === 'mock') {
+      const batchId = 'QBO-MOCK'
+      setState((prev) => ({ ...prev, batchSentAt: TODAY.nowLabel, batchId }))
+      return { ok: true, batchId, message: `Batch ${batchId} recorded in mock mode.` }
+    }
+    try {
+      const result = await sendQuickBooksBatch()
+      if (!result.batchId) {
+        return {
+          ok: false,
+          batchId: null,
+          message:
+            result.approved === 0
+              ? 'No matched costs are eligible for QuickBooks right now.'
+              : 'QuickBooks did not create a batch.',
+        }
+      }
+      const batch = result.batch
+      if (batch && batch.status === 'needs_attention') {
+        setState((prev) => ({ ...prev, batchId: result.batchId, batchSentAt: null }))
+        return {
+          ok: false,
+          batchId: result.batchId,
+          message: `Batch ${result.batchId} needs attention: ${batch.failed + batch.needsManual} entr${
+            batch.failed + batch.needsManual === 1 ? 'y' : 'ies'
+          } not written.`,
+        }
+      }
+      setState((prev) => ({
+        ...prev,
+        batchId: result.batchId,
+        batchSentAt: TODAY.nowLabel,
+      }))
+      return {
+        ok: true,
+        batchId: result.batchId,
+        message: `Batch ${result.batchId} sent to QuickBooks · ${batch?.succeeded ?? result.approved} entries.`,
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        batchId: null,
+        message: error instanceof ApiError ? error.message : 'Could not send the batch to QuickBooks.',
+      }
+    }
   }, [])
 
   const recallBatch = useCallback(() => {
-    setState((prev) => ({ ...prev, batchSentAt: null }))
+    setState((prev) => ({ ...prev, batchSentAt: null, batchId: null }))
   }, [])
 
   const addOwnerFlag = useCallback(
@@ -636,6 +690,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         total: matchedEntries.reduce((s, e) => s + e.amount, 0),
         entries: matchedEntries,
       },
+      batchId: state.batchId,
       notificationsOpen: read.notifications.filter((n) => !state.snoozed.includes(n.id)).length,
       decide,
       undo,
