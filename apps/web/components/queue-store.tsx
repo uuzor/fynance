@@ -25,6 +25,7 @@ import {
   rejectDuplicateCostRecord,
   writeOffCostRecord,
   writeOffTimeEntry,
+  type ApiAlert,
   type ApiMatchedItem,
   type ApiReviewItem,
 } from '@/lib/api'
@@ -59,13 +60,6 @@ export interface Correction {
   at: string
 }
 
-export interface OwnerFlag {
-  id: string
-  jobId: string
-  text: string
-  at: string
-}
-
 export interface JobLedger extends LiveJobLedger {
   job: Job
 }
@@ -90,7 +84,6 @@ interface State {
   snoozed: string[]
   batchSentAt: string | null
   changeOrders: string[]
-  ownerFlags: OwnerFlag[]
 }
 
 const initialState: State = {
@@ -101,7 +94,6 @@ const initialState: State = {
   snoozed: [],
   batchSentAt: null,
   changeOrders: [],
-  ownerFlags: [],
 }
 
 export const isStrong = (item: QueueItem) => item.candidates[0]?.confidence === 'strong'
@@ -238,6 +230,7 @@ interface QueueContextValue {
   ledgers: Record<string, JobLedger>
   ledger: (jobId: string) => JobLedger | undefined
   matched: MatchedSummary
+  alerts: ApiAlert[]
   notificationsOpen: number
   loading: boolean
   error: string | null
@@ -252,7 +245,6 @@ interface QueueContextValue {
   raiseChangeOrder: (id: string) => void
   sendBatch: () => void
   recallBatch: () => void
-  addOwnerFlag: (jobId: string, text: string) => void
   toast: Toast | null
   pushToast: (text: string, undoable?: boolean) => void
   clearToast: () => void
@@ -268,7 +260,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const { jobs } = useJobs()
   const [state, setState] = useState<State>(initialState)
   const [matched, setMatched] = useState<MatchedSummary>({ count: 0, total: 0, entries: [] })
-  const [notificationsOpen, setNotificationsOpen] = useState(0)
+  const [alerts, setAlerts] = useState<ApiAlert[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [toast, setToast] = useState<Toast | null>(null)
@@ -314,7 +306,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         total: entries.reduce((sum, entry) => sum + entry.amount, 0),
         entries,
       })
-      setNotificationsOpen(alerts.length)
+      setAlerts(alerts)
     } catch (cause) {
       if (!mounted.current) return
       setError(messageOf(cause, 'Could not load the workbench queue'))
@@ -532,21 +524,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setState((prev) => ({ ...prev, batchSentAt: null }))
   }, [])
 
-  const addOwnerFlag = useCallback((jobId: string, text: string) => {
-    setState((prev) => ({
-      ...prev,
-      ownerFlags: [
-        ...prev.ownerFlags,
-        {
-          id: `flag-${prev.ownerFlags.length + 1}`,
-          jobId,
-          text,
-          at: timeLabel(new Date().toISOString()),
-        },
-      ],
-    }))
-  }, [])
-
   const ledgers = useMemo<Record<string, JobLedger>>(() => {
     const out: Record<string, JobLedger> = {}
     for (const job of jobs) {
@@ -562,6 +539,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const value = useMemo<QueueContextValue>(() => {
     const atRisk = state.open.reduce((sum, item) => sum + item.amount, 0)
     const strongItems = state.open.filter(isStrong)
+    const visibleAlerts = alerts.filter((alert) => !state.snoozed.includes(alert.id))
     return {
       state,
       openCount: state.open.length,
@@ -570,7 +548,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       ledgers,
       ledger: (jobId: string) => ledgers[jobId],
       matched,
-      notificationsOpen,
+      alerts,
+      notificationsOpen: visibleAlerts.length,
       loading,
       error,
       refresh,
@@ -584,7 +563,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       raiseChangeOrder,
       sendBatch,
       recallBatch,
-      addOwnerFlag,
       toast,
       pushToast,
       clearToast,
@@ -593,7 +571,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     state,
     ledgers,
     matched,
-    notificationsOpen,
+    alerts,
     loading,
     error,
     refresh,
@@ -607,7 +585,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     raiseChangeOrder,
     sendBatch,
     recallBatch,
-    addOwnerFlag,
     toast,
     pushToast,
     clearToast,

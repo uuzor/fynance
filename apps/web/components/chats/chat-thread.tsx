@@ -33,6 +33,9 @@ export function ChatThread({ thread }: { thread: Thread }) {
   }, [thread.id, thread.messages.length]);
 
   const sending = sendingId === thread.id;
+  const costJobId = thread.messages.find(
+    (message) => message.parse?.job.jobId,
+  )?.parse?.job.jobId;
 
   const submit = async (text: string, template?: string) => {
     if (sending) return;
@@ -60,9 +63,9 @@ export function ChatThread({ thread }: { thread: Thread }) {
           <div className="truncate text-2xs text-steel">{thread.sub}</div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {thread.id === "ray" ? (
+          {costJobId ? (
             <Link
-              href="/app/jobs/1042#costs"
+              href={`/app/jobs/${costJobId}#costs`}
               className="focus-ring num hidden rounded-[6px] text-2xs text-arc hover:underline sm:inline"
             >
               open the cost record ▸
@@ -123,7 +126,7 @@ export function ChatThread({ thread }: { thread: Thread }) {
                         href={`/app/jobs/${m.parse.job.jobId}#costs`}
                         className="focus-ring mt-2 inline-block rounded-[6px] text-2xs text-arc hover:underline"
                       >
-                        cost record on {m.parse.job.jobId} ▸
+                        cost record on {m.parse.job.label} ▸
                       </Link>
                     ) : null}
                   </div>

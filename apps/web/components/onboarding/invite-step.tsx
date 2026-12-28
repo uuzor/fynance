@@ -1,9 +1,9 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Plus, X } from 'lucide-react'
 import { TextField } from '@/components/auth/field'
-import { WORKERS } from '@/lib/data'
+import { listWorkers, type ApiWorker } from '@/lib/api'
 import type { Invite } from '@/lib/account'
 
 type NewInvite = Omit<Invite, 'id'>
@@ -26,11 +26,34 @@ export function InviteStep({
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const [errors, setErrors] = useState<{ name?: string; phone?: string }>({})
+  const [workers, setWorkers] = useState<ApiWorker[]>([])
+
+  useEffect(() => {
+    if (!jobberConnected) {
+      setWorkers([])
+      return
+    }
+    let active = true
+    listWorkers()
+      .then((rows) => {
+        if (active) setWorkers(rows.filter((worker) => Boolean(worker.phone)))
+      })
+      .catch(() => {
+        if (active) setWorkers([])
+      })
+    return () => {
+      active = false
+    }
+  }, [jobberConnected])
 
   const suggestions = jobberConnected
-    ? WORKERS.slice(0, 4).filter(
-        (worker) => !invites.some((invite) => digitsOf(invite.phone) === digitsOf(worker.phone)),
-      )
+    ? workers
+        .filter(
+          (worker): worker is ApiWorker & { phone: string } =>
+            Boolean(worker.phone) &&
+            !invites.some((invite) => digitsOf(invite.phone) === digitsOf(worker.phone as string)),
+        )
+        .slice(0, 4)
     : []
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -70,7 +93,7 @@ export function InviteStep({
                 <button
                   type="button"
                   onClick={() =>
-                    onAdd({ name: person.name, phone: person.phone, channel: person.channel === 'sms' ? 'sms' : 'whatsapp' })
+                    onAdd({ name: person.name, phone: person.phone, channel: person.channel })
                   }
                   aria-label={`Add ${person.name}`}
                   className="focus-ring inline-flex size-[30px] items-center justify-center rounded-[8px] text-fog transition-colors hover:bg-soft-3 hover:text-snow"

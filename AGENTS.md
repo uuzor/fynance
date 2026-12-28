@@ -33,9 +33,17 @@ Monorepo notes for coding agents.
 - Auth, onboarding, jobs, chats, workers and connections are live in `apps/web`: `lib/api.ts` talks to the Nest API on the same origin through the Next `/api` rewrite, and the session cookie is sent with every request.
 - `components/auth/auth-provider.tsx` maps the API onboarding checklist onto the spec's six-step local shape. Company name and employee count persist through `PATCH /api/onboarding/company`, provider skips through `POST /api/onboarding/steps/:step/skip`, worker invites through `POST /api/workers`, and completion through `POST /api/onboarding/complete`.
 - Provider connect attempts the real Jobber/QuickBooks OAuth start. When credentials are absent it marks the step skipped so onboarding can finish. `/app/connections` shows `configured` from `GET /api/connections/health` and disables Connect/Reconnect until the matching client id and secret exist.
-- Jobs, chats and workers are live through `lib/jobs-store.tsx`, `components/chats/thread-store.tsx` and `components/workers/workers-store.tsx`. Settings is live through `components/settings/settings-view.tsx`. Today is live through `components/today/today-store.tsx`. The workbench is live through `components/queue-store.tsx` and `lib/adapters/queue.ts`; the owner screens still read `lib/data.ts`.
+- Jobs, chats and workers are live through `lib/jobs-store.tsx`, `components/chats/thread-store.tsx` and `components/workers/workers-store.tsx`. Settings is live through `components/settings/settings-view.tsx`. Today is live through `components/today/today-store.tsx`. The workbench is live through `components/queue-store.tsx` and `lib/adapters/queue.ts`; owner view, notifications, invite suggestions and job-dossier extras also read live API data.
 - In the hosted runtime, start the web app on port 12000 (`PORT=12000 npm run start --workspace web`). The public `work-1` host maps to 12000, and Next rewrites `/api/*` to the API on `localhost:3001`.
 - The workbench queue reads `GET /api/matched` for open and matched costs, `GET /api/jobs` for picker/context labels and `GET /api/jobs/:id` for the context pane. Decisions post through `POST /api/costs/:id/actions`; `queue-store.tsx` removes the item locally after the API accepts it, and `workbench.tsx` calls `refreshJob` so the context pane totals update. Keep job references in toasts and confirm labels, not UUIDs.
+
+## Frontend data audit
+
+- `lib/data.ts` now holds shared types, formatting helpers and static UI metadata only. Do not add seeded jobs, workers, threads, notifications or owner/org snapshots there; those come from `lib/api.ts` through a provider or adapter.
+- `components/queue-store.tsx` exposes `alerts` from `GET /api/alerts?status=open`; `notifications-view.tsx` maps alert types to labels/actions. `notificationsOpen` is the live count minus local snoozes, so the sidebar badge updates without a reload.
+- `components/owner/owner-view.tsx` reads jobs from `lib/jobs-store.tsx`, flags through `POST /api/jobs/:id/flags`, and the signed-in user from `useAuth()`. It loads the visible job detail on demand so timeline/photos stay live without fetching every dossier.
+- `components/jobs/job-dossier.tsx` reads draft/sent change orders from `GET /api/today/floor` for the **Extra to bill** block. Chat links come from the parsed cost record's job id; never hard-code a demo thread or job id.
+- `components/onboarding/invite-step.tsx` suggests workers from `GET /api/workers`; the API invite path still lives in `auth-provider.tsx`.
 
 ## Today
 

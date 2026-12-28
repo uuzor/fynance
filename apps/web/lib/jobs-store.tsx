@@ -12,6 +12,7 @@ import {
 } from 'react'
 import {
   ApiError,
+  addOwnerFlag as addOwnerFlagRequest,
   authorizeJobber,
   createJob as createJobRequest,
   getCurrentJobberConnection,
@@ -46,6 +47,7 @@ interface JobsContextValue {
   refresh: () => Promise<void>
   createJob: (input: CreateJobInput) => Promise<Job>
   importJobs: () => Promise<JobImportStats | null>
+  addOwnerFlag: (jobId: string, text: string) => Promise<OwnerFlagDto>
 }
 
 const JobsContext = createContext<JobsContextValue | null>(null)
@@ -202,6 +204,12 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const addOwnerFlag = useCallback(async (jobId: string, text: string) => {
+    const flag = await addOwnerFlagRequest(jobId, text)
+    if (mounted.current) setOwnerFlags((prev) => [flag, ...prev])
+    return flag
+  }, [])
+
   const importJobs = useCallback(async (): Promise<JobImportStats | null> => {
     if (!connection) {
       const response = await authorizeJobber('/app/jobs')
@@ -245,6 +253,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
       refresh,
       createJob,
       importJobs,
+      addOwnerFlag,
     }),
     [
       jobs,
@@ -264,6 +273,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
       refresh,
       createJob,
       importJobs,
+      addOwnerFlag,
     ],
   )
 

@@ -1,9 +1,10 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, TriangleAlert } from 'lucide-react'
-import { CLOSE_DAY_EXTRAS, timeAgo, usd } from '@/lib/data'
+import { timeAgo, usd } from '@/lib/data'
+import { getTodayFloor, type ApiTodayChangeOrder } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useJobs } from '@/lib/jobs-store'
 import { initialsOf, minutesAgo } from '@/lib/adapters/common'
@@ -38,10 +39,33 @@ export function JobDossier({
   const { findJob, ensureJob, ledger: toLedger, ownerFlags: allOwnerFlags } = useJobs()
   const job = findJob(jobId)
   const ledger = job ? toLedger(job) : undefined
+  const [extras, setExtras] = useState<ApiTodayChangeOrder[]>([])
 
   useEffect(() => {
     void ensureJob(jobId)
   }, [ensureJob, jobId])
+
+  useEffect(() => {
+    const jobUuid = job?.uuid
+    if (!jobUuid) return
+    let active = true
+    getTodayFloor()
+      .then((floor) => {
+        if (active) {
+          setExtras(
+            floor.changeOrders.filter(
+              (order) => order.jobId === jobUuid && ['draft', 'sent'].includes(order.status),
+            ),
+          )
+        }
+      })
+      .catch(() => {
+        if (active) setExtras([])
+      })
+    return () => {
+      active = false
+    }
+  }, [job?.uuid])
 
   if (!job || !ledger) return null
 
@@ -51,7 +75,6 @@ export function JobDossier({
   const projected = ledger.projectedVariance
   const projPct = job.estimate > 0 ? (projected / job.estimate) * 100 : 0
   const timeline = [...job.timeline].sort((a, b) => a.minutesAgo - b.minutesAgo)
-  const extras = CLOSE_DAY_EXTRAS.filter((e) => e.jobId === job.id)
   const ownerFlags = allOwnerFlags.filter((f) => f.jobId === job.uuid)
   const card = cn('surface', embedded ? 'rounded-[14px] p-4' : 'rounded-[16px] p-5')
 
@@ -242,10 +265,13 @@ export function JobDossier({
               {extras.map((e) => (
                 <div key={e.id} className="mt-1.5 flex items-start justify-between gap-2 text-sm">
                   <span className="text-chalk">
-                    {e.title}
-                    <span className="block text-2xs text-fog">{e.detail}</span>
+                    {e.description ?? 'Change order'}
+                    <span className="block text-2xs text-fog">
+                      {e.number ? `${e.number} · ` : ''}
+                      {e.status}
+                    </span>
                   </span>
-                  <span className="num shrink-0 text-chalk">est {usd(e.estimate).replace('.00', '')}</span>
+                  <span className="num shrink-0 text-chalk">{usd(e.amountCents / 100).replace('.00', '')}</span>
                 </div>
               ))}
               <Link href="/app/today?tab=close-day" className="focus-ring mt-2 inline-block rounded-[6px] text-2xs text-arc hover:underline">
