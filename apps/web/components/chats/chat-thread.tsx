@@ -255,7 +255,7 @@ export function ChatThread({ thread }: { thread: Thread }) {
                   className="btn-ghost"
                   onClick={() =>
                     pushToast(
-                      "Approved as a crew member — invite sent to +1 (512) 555-0198.",
+                      `Approval is not connected yet — add ${thread.name} in Workers.`,
                     )
                   }
                 >

@@ -124,8 +124,6 @@ export const PROVIDERS: Record<IntegrationKey, ProviderMeta> = {
   },
 };
 
-export const DEFAULT_WHATSAPP_NUMBER = "+1 (512) 555-0100";
-
 /* ── Onboarding ────────────────────────────────────────────── */
 
 export function createDefaultOnboarding(): OnboardingState {

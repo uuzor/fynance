@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, Phone } from 'lucide-react'
 import { Spinner, TextField } from '@/components/auth/field'
 import {
-  DEFAULT_WHATSAPP_NUMBER,
   PROVIDERS,
   type IntegrationKey,
   type IntegrationRecord,
@@ -26,7 +25,7 @@ export function ProviderStep({
   const meta = PROVIDERS[providerKey]
   const connected = record?.status === 'connected'
   const [busy, setBusy] = useState(false)
-  const [number, setNumber] = useState(record?.number ?? DEFAULT_WHATSAPP_NUMBER)
+  const [number, setNumber] = useState(record?.number ?? '')
   const [phoneError, setPhoneError] = useState<string | undefined>(undefined)
   const timers = useRef<ReturnType<typeof setTimeout>[]>([])
 
@@ -73,7 +72,7 @@ export function ProviderStep({
           inputMode="tel"
           autoComplete="tel"
           icon={Phone}
-          placeholder={DEFAULT_WHATSAPP_NUMBER}
+          placeholder="Your WhatsApp business number"
           value={number}
           onChange={(event) => {
             setNumber(event.target.value)
