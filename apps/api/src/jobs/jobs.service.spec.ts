@@ -1,15 +1,15 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import type { PoolClient } from 'pg';
-import { DbService } from '../db/db.service.js';
+import { describe, expect, it } from 'vitest';
+import type { ConvexService } from '../db/convex.service.js';
 import {
   JobsService,
+  normaliseCreateJob,
   normaliseJobLabelPatch,
   type JobLabels,
 } from './jobs.service.js';
 
 const ORG = 'f1a2b3c4-0000-4000-8000-000000000001';
 const JOB = 'f1a2b3c4-0000-4000-8000-000000000501';
-const ACTOR = 'f1a2b3c4-0000-4000-8000-000000000101';
 
 const currentRow = {
   id: JOB,
@@ -29,15 +29,65 @@ const current: JobLabels = {
   label: 'Johnson backyard install',
 };
 
-type QueryCall = { sql: string; params: unknown[] };
+type Call = { path: string; args: Record<string, unknown> };
 
-function fakeDb(handler: (sql: string, params: unknown[]) => unknown): DbService {
-  const client = {
-    query: async (sql: string, params: unknown[] = []) => handler(sql, params),
-  } as unknown as PoolClient;
-  return {
-    withOrg: async <T>(_org: string, fn: (c: PoolClient) => Promise<T>): Promise<T> => fn(client),
-  } as unknown as DbService;
+function fakeConvex(options: { missing?: boolean } = {}) {
+  const calls: Call[] = [];
+  const query = async (path: string, args: Record<string, unknown>) => {
+    calls.push({ path, args });
+    if (path === 'jobs:list') return { items: [], limit: args.limit, offset: args.offset };
+    if (path === 'jobs:getLabels') {
+      if (options.missing) throw new NotFoundException('job not found');
+      return currentRow;
+    }
+    if (path === 'jobs:listOwnerFlags') {
+      return [
+        {
+          id: 'flag-1',
+          jobId: JOB,
+          text: 'Drainage extra requested on site',
+          at: '2026-12-26T12:00:00.000Z',
+          author: 'Gabe Mercer',
+        },
+      ];
+    }
+    if (path === 'jobs:detail') {
+      return {
+        job: { id: args.jobId, label: 'Johnson install' },
+        costLines: [],
+        timeEntries: [],
+        allocations: [],
+        visits: [],
+        estimateLines: [],
+        crewOnSite: [],
+        schedule: { visitCount: 0, visitsNote: 'No visits scheduled', schedulePct: 0 },
+      };
+    }
+    throw new Error(`unexpected query: ${path}`);
+  };
+  const mutation = async (path: string, args: Record<string, unknown>) => {
+    calls.push({ path, args });
+    if (path === 'jobs:createManual') return JOB;
+    if (path === 'jobs:updateLabels') {
+      return {
+        ...currentRow,
+        display_name: args.displayName,
+        reference: args.reference,
+        label: args.displayName ?? current.title ?? currentRow.job_number,
+      };
+    }
+    if (path === 'jobs:addOwnerFlag') {
+      return {
+        id: 'flag-1',
+        jobId: args.jobId,
+        text: args.text,
+        at: '2026-12-26T12:00:00.000Z',
+        author: 'Gabe Mercer',
+      };
+    }
+    throw new Error(`unexpected mutation: ${path}`);
+  };
+  return { convex: { query, mutation } as unknown as ConvexService, calls };
 }
 
 describe('normaliseJobLabelPatch', () => {
@@ -85,23 +135,90 @@ describe('normaliseJobLabelPatch', () => {
   });
 });
 
-describe('JobsService', () => {
-  it('updates labels and audits only changed fields', async () => {
-    const calls: QueryCall[] = [];
-    const db = fakeDb((sql, params) => {
-      calls.push({ sql, params });
-      if (sql.includes('from job j')) return { rows: [currentRow], rowCount: 1 };
-      if (sql.includes('from membership')) return { rows: [{ user_id: ACTOR }], rowCount: 1 };
-      if (sql.includes('update job j')) {
-        return {
-          rows: [{ ...currentRow, display_name: 'Johnson install', reference: 'JOB-1042', label: 'Johnson install' }],
-          rowCount: 1,
-        };
-      }
-      if (sql.includes('insert into audit_log')) return { rows: [], rowCount: 1 };
-      throw new Error(`unexpected query: ${sql}`);
+describe('normaliseCreateJob', () => {
+  it('normalises a manual job and converts dollars-safe integers', () => {
+    expect(
+      normaliseCreateJob({
+        name: '  Johnson install  ',
+        customerName: ' Ann Johnson ',
+        reference: ' JOB-1042 ',
+        startAt: '2026-12-29T14:00:00.000Z',
+        quotedTotalCents: 125000,
+        materialBudgetCents: 100000,
+        labourBudgetCents: null,
+        address: { line1: '412 Maple St', city: 'Austin' },
+      }),
+    ).toEqual({
+      name: 'Johnson install',
+      customerName: 'Ann Johnson',
+      reference: 'JOB-1042',
+      status: 'scheduled',
+      startAt: '2026-12-29T14:00:00.000Z',
+      endAt: null,
+      completedAt: null,
+      quotedTotalCents: 125000,
+      materialBudgetCents: 100000,
+      labourBudgetCents: null,
+      address: {
+        line1: '412 Maple St',
+        line2: null,
+        city: 'Austin',
+        region: null,
+        postalCode: null,
+        country: null,
+      },
     });
-    const service = new JobsService(db);
+  });
+
+  it('rejects unknown fields, negative cents and bad statuses', () => {
+    expect(() => normaliseCreateJob({ name: 'x', customerName: 'y', orgId: 'z' })).toThrow(
+      'unknown field: orgId',
+    );
+    expect(() =>
+      normaliseCreateJob({ name: 'x', customerName: 'y', quotedTotalCents: -1 }),
+    ).toThrow('quotedTotalCents must not be negative');
+    expect(() => normaliseCreateJob({ name: 'x', customerName: 'y', status: 'open' })).toThrow(
+      'status is invalid',
+    );
+  });
+
+  it('requires a job name and a customer', () => {
+    expect(() => normaliseCreateJob({ customerName: 'Ann' })).toThrow('name is required');
+    expect(() => normaliseCreateJob({ name: 'Install' })).toThrow('customerName is required');
+  });
+});
+
+describe('JobsService', () => {
+  it('creates a manual job through Convex and returns its detail', async () => {
+    const { convex, calls } = fakeConvex();
+    const service = new JobsService(convex);
+
+    const result = await service.create(ORG, {
+      name: 'Johnson install',
+      customerName: 'Ann Johnson',
+      quotedTotalCents: 125000,
+    });
+
+    expect(result).toMatchObject({ job: { id: JOB } });
+    expect(calls[0]).toMatchObject({
+      path: 'jobs:createManual',
+      args: {
+        orgId: ORG,
+        name: 'Johnson install',
+        customerName: 'Ann Johnson',
+        quotedTotalCents: 125000,
+        actorId: null,
+      },
+    });
+    expect(calls[1]).toEqual({
+      path: 'jobs:detail',
+      args: { orgId: ORG, jobId: JOB },
+    });
+  });
+
+  it('updates labels through Convex with only changed fields', async () => {
+    const { convex, calls } = fakeConvex();
+    const service = new JobsService(convex);
 
     const result = await service.updateLabels(ORG, JOB, {
       displayName: 'Johnson install',
@@ -114,42 +231,32 @@ describe('JobsService', () => {
       label: 'Johnson install',
     });
 
-    const update = calls.find((call) => call.sql.includes('update job j'));
-    expect(update?.params).toEqual([JOB, 'Johnson install', 'JOB-1042']);
-
-    const audit = calls.find((call) => call.sql.includes('insert into audit_log'));
-    expect(audit).toBeDefined();
-    expect(audit?.params[0]).toBe(ORG);
-    expect(audit?.params[1]).toBe(ACTOR);
-    expect(audit?.params[2]).toBe(JOB);
-    expect(JSON.parse(String(audit?.params[3]))).toEqual({
-      displayName: 'Johnson backyard install',
-      reference: '1042',
-    });
-    expect(JSON.parse(String(audit?.params[4]))).toEqual({
+    const update = calls.find((call) => call.path === 'jobs:updateLabels');
+    expect(update?.args).toMatchObject({
+      orgId: ORG,
+      jobId: JOB,
       displayName: 'Johnson install',
       reference: 'JOB-1042',
+      changed: {
+        displayName: 'Johnson install',
+        reference: 'JOB-1042',
+      },
     });
   });
 
-  it('does not write or audit when the labels are unchanged', async () => {
-    const calls: QueryCall[] = [];
-    const db = fakeDb((sql, params) => {
-      calls.push({ sql, params });
-      if (sql.includes('from job j')) return { rows: [currentRow], rowCount: 1 };
-      throw new Error(`unexpected query: ${sql}`);
-    });
-    const service = new JobsService(db);
+  it('does not write when the labels are unchanged', async () => {
+    const { convex, calls } = fakeConvex();
+    const service = new JobsService(convex);
 
     const result = await service.updateLabels(ORG, JOB, { displayName: 'Johnson backyard install' });
 
     expect(result.displayName).toBe('Johnson backyard install');
-    expect(calls).toHaveLength(1);
+    expect(calls).toEqual([{ path: 'jobs:getLabels', args: { orgId: ORG, jobId: JOB } }]);
   });
 
   it('throws when the job is not in the org', async () => {
-    const db = fakeDb(() => ({ rows: [], rowCount: 0 }));
-    const service = new JobsService(db);
+    const { convex } = fakeConvex({ missing: true });
+    const service = new JobsService(convex);
 
     await expect(service.updateLabels(ORG, JOB, { displayName: 'x' })).rejects.toBeInstanceOf(
       NotFoundException,
@@ -157,40 +264,22 @@ describe('JobsService', () => {
   });
 
   it('trims the search term and clamps paging', async () => {
-    let captured: unknown[] = [];
-    const db = fakeDb((sql, params) => {
-      captured = params;
-      if (sql.includes('from job j')) return { rows: [], rowCount: 0 };
-      throw new Error(`unexpected query: ${sql}`);
-    });
-    const service = new JobsService(db);
+    const { convex, calls } = fakeConvex();
+    const service = new JobsService(convex);
 
     await service.list(ORG, { q: '  johnson  ', limit: 999, offset: -4 });
 
-    expect(captured).toEqual([null, null, 'johnson', 200, 0]);
+    expect(calls[0]).toEqual({
+      path: 'jobs:list',
+      args: { orgId: ORG, status: null, review: null, q: 'johnson', limit: 200, offset: 0 },
+    });
   });
 });
 
 describe('JobsService owner flags', () => {
   it('lists open flags newest first', async () => {
-    const db = fakeDb((sql) => {
-      if (sql.includes('from owner_flag')) {
-        return {
-          rows: [
-            {
-              id: 'flag-1',
-              job_id: JOB,
-              body: 'Drainage extra requested on site',
-              created_at: '2026-12-26T12:00:00.000Z',
-              author: 'Gabe Mercer',
-            },
-          ],
-          rowCount: 1,
-        };
-      }
-      throw new Error(`unexpected query: ${sql}`);
-    });
-    const service = new JobsService(db);
+    const { convex } = fakeConvex();
+    const service = new JobsService(convex);
 
     await expect(service.listOwnerFlags(ORG)).resolves.toEqual([
       {
@@ -203,51 +292,26 @@ describe('JobsService owner flags', () => {
     ]);
   });
 
-  it('trims a flag and audits the insert', async () => {
-    const calls: QueryCall[] = [];
-    const db = fakeDb((sql, params) => {
-      calls.push({ sql, params });
-      if (sql.includes('from job where id')) return { rows: [{ id: JOB }], rowCount: 1 };
-      if (sql.includes('from membership')) return { rows: [{ user_id: ACTOR }], rowCount: 1 };
-      if (sql.includes('insert into owner_flag')) {
-        return {
-          rows: [
-            {
-              id: 'flag-1',
-              job_id: JOB,
-              body: params[2],
-              created_at: '2026-12-26T12:00:00.000Z',
-              author: 'Gabe Mercer',
-            },
-          ],
-          rowCount: 1,
-        };
-      }
-      if (sql.includes('insert into audit_log')) return { rows: [], rowCount: 1 };
-      throw new Error(`unexpected query: ${sql}`);
-    });
-    const service = new JobsService(db);
+  it('trims a flag and sends the actor to Convex', async () => {
+    const { convex, calls } = fakeConvex();
+    const service = new JobsService(convex);
 
     const result = await service.addOwnerFlag(ORG, JOB, { text: '  Extra steps  ' });
 
     expect(result.text).toBe('Extra steps');
-    const insert = calls.find((call) => call.sql.includes('insert into owner_flag'));
-    expect(insert?.params).toEqual([ORG, JOB, 'Extra steps', ACTOR]);
-    const audit = calls.find((call) => call.sql.includes('insert into audit_log'));
-    expect(JSON.parse(String(audit?.params[3]))).toEqual({
-      flagId: 'flag-1',
-      text: 'Extra steps',
+    expect(calls[0]).toEqual({
+      path: 'jobs:addOwnerFlag',
+      args: { orgId: ORG, jobId: JOB, text: 'Extra steps', actorId: null },
     });
   });
 
-  it('rejects an empty flag', async () => {
-    const db = fakeDb(() => {
-      throw new Error('no query expected');
-    });
-    const service = new JobsService(db);
+  it('rejects an empty flag before calling Convex', async () => {
+    const { convex, calls } = fakeConvex();
+    const service = new JobsService(convex);
 
     await expect(service.addOwnerFlag(ORG, JOB, { text: '   ' })).rejects.toThrow(
       'text: is required',
     );
+    expect(calls).toHaveLength(0);
   });
 });

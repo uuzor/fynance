@@ -1,6 +1,6 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { DbService } from '../db/db.service.js';
-import { resolveActorId } from '../tenancy/actor.js';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { ConvexService } from '../db/convex.service.js';
+import { requestActorId } from '../tenancy/actor.js';
 
 export interface JobListQuery {
   status?: string;
@@ -35,26 +35,6 @@ interface JobLabelRow {
   reference: string | null;
   label?: string;
 }
-
-function formatVisitsNote(visitCount: number, crewNames: string[]): string {
-  if (visitCount === 0) return crewNames.length > 0 ? `no visits yet · ${crewNames.join(', ')}` : 'no visits yet';
-  const visitLabel = `${visitCount} visit${visitCount === 1 ? '' : 's'}`;
-  return crewNames.length > 0 ? `${visitLabel} · ${crewNames.join(', ')}` : visitLabel;
-}
-
-function computeSchedulePct(status: string, startAt: string | null, endAt: string | null, completedAt: string | null): number {
-  if (status === 'completed' || status === 'cancelled' || status === 'archived') return 100;
-  if (!startAt || !endAt) return 0;
-  const start = new Date(startAt).getTime();
-  const end = new Date(endAt).getTime();
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
-  const now = completedAt ? new Date(completedAt).getTime() : Date.now();
-  const pct = ((now - start) / (end - start)) * 100;
-  return Math.max(0, Math.min(100, Math.round(pct)));
-}
-
-const LABEL_EXPRESSION = `coalesce(nullif(j.display_name, ''), nullif(j.title, ''), j.job_number, left(j.id::text, 8)) as label`;
-const LABEL_COLUMNS = `j.id, j.job_number, j.title, j.display_name, j.reference, ${LABEL_EXPRESSION}`;
 
 const EDITABLE_KEYS = ['displayName', 'reference'] as const;
 type EditableKey = (typeof EDITABLE_KEYS)[number];
@@ -128,175 +108,225 @@ function boundedInteger(value: string | undefined, fallback: number, min: number
   return Math.min(Math.max(parsed, min), max);
 }
 
+
+function fromLabelRow(row: {
+  id: string;
+  job_number: string | null;
+  title: string | null;
+  display_name: string | null;
+  reference: string | null;
+}): JobLabels {
+  return toJobLabels(row);
+}
+
+const CREATE_JOB_KEYS = new Set([
+  'name',
+  'customerName',
+  'reference',
+  'status',
+  'startAt',
+  'endAt',
+  'completedAt',
+  'quotedTotalCents',
+  'materialBudgetCents',
+  'labourBudgetCents',
+  'address',
+]);
+const CREATE_ADDRESS_KEYS = new Set([
+  'line1',
+  'line2',
+  'city',
+  'region',
+  'postalCode',
+  'country',
+]);
+const CREATE_STATUSES = new Set(['unscheduled', 'scheduled', 'in_progress', 'completed']);
+
+function createText(
+  value: unknown,
+  field: string,
+  max: number,
+  required: boolean,
+): string | null {
+  if (value === undefined || value === null) {
+    if (required) throw new BadRequestException(`${field} is required`);
+    return null;
+  }
+  if (typeof value !== 'string') throw new BadRequestException(`${field} must be text`);
+  const text = value.trim();
+  if (!text) {
+    if (required) throw new BadRequestException(`${field} is required`);
+    return null;
+  }
+  if (text.length > max) {
+    throw new BadRequestException(`${field} must be ${max} characters or fewer`);
+  }
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127) {
+      throw new BadRequestException(`${field} contains invalid characters`);
+    }
+  }
+  return text;
+}
+
+function createCents(value: unknown, field: string): number {
+  if (value === undefined || value === null) return 0;
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
+    throw new BadRequestException(`${field} must be an integer in cents`);
+  }
+  if (value < 0) throw new BadRequestException(`${field} must not be negative`);
+  if (value > 1_000_000_000_000) throw new BadRequestException(`${field} is too large`);
+  return value;
+}
+
+function createOptionalCents(value: unknown, field: string): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  return createCents(value, field);
+}
+
+function createDate(value: unknown, field: string): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') throw new BadRequestException(`${field} must be a date`);
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new BadRequestException(`${field} must be a valid date`);
+  }
+  return parsed.toISOString();
+}
+
+export interface CreateJobInput {
+  name: string;
+  customerName: string;
+  reference: string | null;
+  status: string;
+  startAt: string | null;
+  endAt: string | null;
+  completedAt: string | null;
+  quotedTotalCents: number;
+  materialBudgetCents: number | null;
+  labourBudgetCents: number | null;
+  address: {
+    line1: string | null;
+    line2: string | null;
+    city: string | null;
+    region: string | null;
+    postalCode: string | null;
+    country: string | null;
+  } | null;
+}
+
+export function normaliseCreateJob(body: unknown): CreateJobInput {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestException('body must be an object');
+  }
+  const input = body as Record<string, unknown>;
+  for (const key of Object.keys(input)) {
+    if (!CREATE_JOB_KEYS.has(key)) {
+      throw new BadRequestException(`unknown field: ${key}`);
+    }
+  }
+
+  const name = createText(input.name, 'name', 200, true) as string;
+  const customerName = createText(input.customerName, 'customerName', 200, true) as string;
+  const reference = createText(input.reference, 'reference', 40, false);
+  const status =
+    input.status === undefined || input.status === null || input.status === ''
+      ? 'scheduled'
+      : typeof input.status === 'string'
+        ? input.status.trim()
+        : '';
+  if (!CREATE_STATUSES.has(status)) throw new BadRequestException('status is invalid');
+
+  const startAt = createDate(input.startAt, 'startAt');
+  const endAt = createDate(input.endAt, 'endAt');
+  if (startAt && endAt && endAt < startAt) {
+    throw new BadRequestException('endAt must be after startAt');
+  }
+
+  let address: CreateJobInput['address'] = null;
+  if (input.address !== undefined && input.address !== null) {
+    if (typeof input.address !== 'object' || Array.isArray(input.address)) {
+      throw new BadRequestException('address must be an object');
+    }
+    const rawAddress = input.address as Record<string, unknown>;
+    for (const key of Object.keys(rawAddress)) {
+      if (!CREATE_ADDRESS_KEYS.has(key)) {
+        throw new BadRequestException(`unknown address field: ${key}`);
+      }
+    }
+    address = {
+      line1: createText(rawAddress.line1, 'address.line1', 200, false),
+      line2: createText(rawAddress.line2, 'address.line2', 200, false),
+      city: createText(rawAddress.city, 'address.city', 120, false),
+      region: createText(rawAddress.region, 'address.region', 120, false),
+      postalCode: createText(rawAddress.postalCode, 'address.postalCode', 30, false),
+      country: createText(rawAddress.country, 'address.country', 2, false),
+    };
+    if (
+      !address.line1 &&
+      !address.line2 &&
+      !address.city &&
+      !address.region &&
+      !address.postalCode &&
+      !address.country
+    ) {
+      address = null;
+    }
+  }
+
+  return {
+    name,
+    customerName,
+    reference,
+    status,
+    startAt,
+    endAt,
+    completedAt: createDate(input.completedAt, 'completedAt'),
+    quotedTotalCents: createCents(input.quotedTotalCents, 'quotedTotalCents'),
+    materialBudgetCents: createOptionalCents(
+      input.materialBudgetCents,
+      'materialBudgetCents',
+    ),
+    labourBudgetCents: createOptionalCents(input.labourBudgetCents, 'labourBudgetCents'),
+    address,
+  };
+}
+
 @Injectable()
 export class JobsService {
-  constructor(private readonly db: DbService) {}
+  constructor(private readonly convex: ConvexService) {}
+
+  async create(orgId: string, body: unknown): Promise<unknown> {
+    const input = normaliseCreateJob(body);
+    const jobId = await this.convex.mutation<string>('jobs:createManual', {
+      orgId,
+      ...input,
+      actorId: requestActorId(orgId),
+    });
+    return await this.detail(orgId, jobId);
+  }
 
   async list(orgId: string, query: JobListQuery) {
     const limit = boundedInteger(String(query.limit ?? ''), 50, 1, 200);
     const offset = boundedInteger(String(query.offset ?? ''), 0, 0, Number.MAX_SAFE_INTEGER);
     const q = query.q?.trim() || null;
-
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query(
-        `select ${LABEL_COLUMNS}, j.status::text as status, j.raw_status,
-                c.display_name as customer, j.start_at, j.end_at, j.completed_at, j.quoted_total_cents,
-                p.line1, p.city, p.region,
-                concat_ws(', ', p.line1, p.city) as address,
-                s.estimated_material_cents, s.estimated_labour_cents, s.known_material_cents,
-                s.known_labour_cents, s.proposed_cents, s.variance_cents, s.margin_pct,
-                s.review_status
-           from job j
-           left join customer c on c.id = j.customer_id
-           left join property p on p.id = j.property_id
-           left join job_cost_summary s on s.job_id = j.id
-          where ($1::text is null or j.status::text = $1)
-            and ($2::text is null or s.review_status = $2)
-            and ($3::text is null or position(lower($3) in lower(concat_ws(' ',
-                  j.display_name, j.title, j.job_number, j.reference, c.display_name,
-                  p.line1, p.city))) > 0)
-          order by coalesce(j.start_at, j.created_at) desc
-          limit $4 offset $5`,
-        [query.status ?? null, query.review ?? null, q, limit, offset],
-      );
-      return { items: result.rows, limit, offset };
+    return await this.convex.query('jobs:list', {
+      orgId,
+      status: query.status ?? null,
+      review: query.review ?? null,
+      q,
+      limit,
+      offset,
     });
   }
 
   async detail(orgId: string, jobId: string) {
-    return this.db.withOrg(orgId, async (client) => {
-      const job = await client.query(
-        `select j.*, ${LABEL_EXPRESSION}, c.display_name as customer, p.line1, p.city, p.region,
-                s.estimated_material_cents, s.estimated_labour_cents, s.known_material_cents,
-                s.known_labour_cents, s.proposed_cents, s.approved_change_order_cents,
-                s.variance_cents, s.margin_pct, s.review_status
-           from job j
-           left join customer c on c.id = j.customer_id
-           left join property p on p.id = j.property_id
-           left join job_cost_summary s on s.job_id = j.id
-          where j.id = $1`,
-        [jobId],
-      );
-      if (job.rowCount === 0) throw new NotFoundException('job not found');
-
-      const [lines, labour, allocations, visits, estimateLines, crewOnSite] = await Promise.all([
-        client.query(
-          `select cost_type::text, amount_cents, currency, incurred_on, status::text
-             from job_cost_line where job_id = $1 order by incurred_on desc`,
-          [jobId],
-        ),
-        client.query(
-          `select te.id, te.work_date, te.minutes, te.bill_rate_cents, te.loaded_rate_cents,
-                  te.status::text, w.display_name as worker
-             from time_entry te
-             left join worker w on w.id = te.worker_id
-            where te.job_id = $1
-            order by te.work_date desc`,
-          [jobId],
-        ),
-        client.query(
-          `select ca.id, ca.amount_cents, cr.id as cost_record_id, cr.source::text, cr.status::text,
-                  cr.vendor_name_raw, cr.description, cr.incurred_on, cr.source_external_id,
-                  exists(select 1 from attachment a where a.cost_record_id = cr.id) as has_receipt
-             from cost_allocation ca
-             join cost_record cr on cr.id = ca.cost_record_id
-            where ca.job_id = $1
-            order by cr.incurred_on desc`,
-          [jobId],
-        ),
-        client.query(
-          `select v.id, v.start_at, v.end_at, v.status,
-                  coalesce(json_agg(json_build_object(
-                    'workerId', w.id, 'name', w.display_name,
-                    'minutes', coalesce(jwd.minutes, 0), 'since', v.start_at
-                  )) filter (where w.id is not null), '[]'::json) as crew
-             from job_visit v
-             left join visit_assignment va on va.visit_id = v.id
-             left join worker w on w.id = va.worker_id
-             left join job_worker_day jwd on jwd.worker_id = w.id and jwd.job_id = v.job_id
-                                       and jwd.work_date = current_date
-            where v.job_id = $1
-            group by v.id
-            order by v.start_at`,
-          [jobId],
-        ),
-        client.query(
-          `select id, line_type::text as line_type, description, quantity::text, unit,
-                  unit_cost_cents, unit_price_cents, total_cents, category
-             from estimate_line
-            where job_id = $1
-            order by line_type, id`,
-          [jobId],
-        ),
-        client.query(
-          `select w.id as "workerId", w.display_name as name,
-                  coalesce(jwd.minutes, 0)::int as minutes,
-                  v.start_at as since
-             from job_visit v
-             join visit_assignment va on va.visit_id = v.id
-             join worker w on w.id = va.worker_id
-             left join job_worker_day jwd
-                    on jwd.worker_id = w.id
-                   and jwd.job_id = v.job_id
-                   and jwd.work_date = current_date
-            where v.job_id = $1 and v.end_at is null
-            order by w.display_name`,
-          [jobId],
-        ),
-      ]);
-
-      const row = job.rows[0] as Record<string, unknown>;
-      const visitRows = visits.rows as Array<{ crew?: Array<{ name?: string | null }> }>;
-      const crewNames = [
-        ...new Set(
-          visitRows.flatMap((visit) => (visit.crew ?? []).map((member) => member.name ?? '').filter(Boolean)),
-        ),
-      ];
-      return {
-        job: row,
-        costLines: lines.rows,
-        timeEntries: labour.rows,
-        allocations: allocations.rows,
-        visits: visits.rows,
-        estimateLines: estimateLines.rows,
-        crewOnSite: crewOnSite.rows,
-        schedule: {
-          visitCount: visitRows.length,
-          visitsNote: formatVisitsNote(visitRows.length, crewNames),
-          schedulePct: computeSchedulePct(
-            typeof row.status === 'string' ? row.status : '',
-            typeof row.start_at === 'string' ? row.start_at : null,
-            typeof row.end_at === 'string' ? row.end_at : null,
-            typeof row.completed_at === 'string' ? row.completed_at : null,
-          ),
-        },
-      };
-    });
+    return await this.convex.query('jobs:detail', { orgId, jobId });
   }
 
   async listOwnerFlags(orgId: string): Promise<OwnerFlag[]> {
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query<{
-        id: string;
-        job_id: string;
-        body: string;
-        created_at: string;
-        author: string | null;
-      }>(
-        `select f.id, f.job_id, f.body, f.created_at, u.name as author
-           from owner_flag f
-           left join app_user u on u.id = f.created_by
-          where f.resolved_at is null
-          order by f.created_at desc`,
-      );
-      return result.rows.map((row) => ({
-        id: row.id,
-        jobId: row.job_id,
-        text: row.body,
-        at: row.created_at,
-        author: row.author,
-      }));
-    });
+    return await this.convex.query<OwnerFlag[]>('jobs:listOwnerFlags', { orgId });
   }
 
   async addOwnerFlag(orgId: string, jobId: string, body: unknown): Promise<OwnerFlag> {
@@ -310,72 +340,40 @@ export class JobsService {
     if (!text) throw new BadRequestException('text: is required');
     if (text.length > 500) throw new BadRequestException('text: must be 500 characters or fewer');
 
-    return this.db.withOrg(orgId, async (client) => {
-      const job = await client.query(`select id from job where id = $1`, [jobId]);
-      if (job.rowCount === 0) throw new NotFoundException('job not found');
-      const actorId = await resolveActorId(client, orgId);
-      const saved = await client.query<{
-        id: string;
-        job_id: string;
-        body: string;
-        created_at: string;
-        author: string | null;
-      }>(
-        `insert into owner_flag (org_id, job_id, body, created_by)
-         values ($1, $2, $3, $4)
-         returning id, job_id, body, created_at,
-                   (select name from app_user where id = $4) as author`,
-        [orgId, jobId, text, actorId],
-      );
-      const row = saved.rows[0];
-      await client.query(
-        `insert into audit_log
-           (org_id, actor_type, actor_id, action, entity_type, entity_id, before, after)
-         values ($1, 'user', $2, 'job.owner_flag', 'job', $3, null, $4::jsonb)`,
-        [orgId, actorId, jobId, JSON.stringify({ flagId: row.id, text })],
-      );
-      return {
-        id: row.id,
-        jobId: row.job_id,
-        text: row.body,
-        at: row.created_at,
-        author: row.author,
-      };
+    return await this.convex.mutation<OwnerFlag>('jobs:addOwnerFlag', {
+      orgId,
+      jobId,
+      text,
+      actorId: requestActorId(orgId),
     });
   }
 
   async updateLabels(orgId: string, jobId: string, body: unknown): Promise<JobLabels> {
-    return this.db.withOrg(orgId, async (client) => {
-      const current = await client.query<JobLabelRow>(
-        `select ${LABEL_COLUMNS} from job j where j.id = $1 for update`,
-        [jobId],
-      );
-      if (current.rowCount === 0) throw new NotFoundException('job not found');
+    const currentRow = await this.convex.query<{
+      id: string;
+      job_number: string | null;
+      title: string | null;
+      display_name: string | null;
+      reference: string | null;
+    }>('jobs:getLabels', { orgId, jobId });
+    const before = fromLabelRow(currentRow);
+    const { labels, changed } = normaliseJobLabelPatch(body, before);
+    if (Object.keys(changed).length === 0) return before;
 
-      const before = toJobLabels(current.rows[0]);
-      const { labels, changed } = normaliseJobLabelPatch(body, before);
-      if (Object.keys(changed).length === 0) return before;
-
-      const actorId = await resolveActorId(client, orgId);
-      const saved = await client.query<JobLabelRow>(
-        `update job j
-            set display_name = $2, reference = $3, updated_at = now()
-          where j.id = $1
-          returning ${LABEL_COLUMNS}`,
-        [jobId, labels.displayName, labels.reference],
-      );
-
-      const beforeChanged = Object.fromEntries(
-        Object.keys(changed).map((key) => [key, before[key as keyof JobLabels]]),
-      );
-      await client.query(
-        `insert into audit_log
-           (org_id, actor_type, actor_id, action, entity_type, entity_id, before, after)
-         values ($1, 'user', $2, 'job.update_labels', 'job', $3, $4::jsonb, $5::jsonb)`,
-        [orgId, actorId, jobId, JSON.stringify(beforeChanged), JSON.stringify(changed)],
-      );
-
-      return toJobLabels(saved.rows[0]);
+    const saved = await this.convex.mutation<{
+      id: string;
+      job_number: string | null;
+      title: string | null;
+      display_name: string | null;
+      reference: string | null;
+    }>('jobs:updateLabels', {
+      orgId,
+      jobId,
+      displayName: labels.displayName,
+      reference: labels.reference,
+      changed,
+      actorId: requestActorId(orgId),
     });
+    return fromLabelRow(saved);
   }
 }

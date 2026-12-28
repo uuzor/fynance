@@ -1,11 +1,11 @@
 import type { Metadata } from 'next'
-import { OnboardingView } from '@/components/onboarding/onboarding-view'
+import { OnboardingScreen } from '@/components/onboarding/onboarding-screen'
 
 export const metadata: Metadata = {
-  title: 'Set up your workspace · JobOS',
-  description: 'Connect Jobber, QuickBooks, WhatsApp and your crew to finish setting up JobOS.',
+  title: 'Set up your office · JobOS',
+  description: 'Name the company, connect Jobber, QuickBooks and WhatsApp, and invite your crew.',
 }
 
 export default function OnboardingPage() {
-  return <OnboardingView />
+  return <OnboardingScreen />
 }

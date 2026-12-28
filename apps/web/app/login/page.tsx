@@ -1,11 +1,11 @@
 import type { Metadata } from 'next'
-import { LoginView } from '@/components/auth/login-view'
+import { LoginScreen } from '@/components/auth/login-screen'
 
 export const metadata: Metadata = {
   title: 'Sign in · JobOS',
-  description: 'Sign in to the JobOS office workbench.',
+  description: 'Sign in to your JobOS office and pick up the queue where you left it.',
 }
 
 export default function LoginPage() {
-  return <LoginView />
+  return <LoginScreen />
 }

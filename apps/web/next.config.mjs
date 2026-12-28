@@ -1,7 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  allowedDevOrigins: ['work-1-dlxhicxjkadqhaym.prod-runtime.all-hands.dev'],
   images: {
     unoptimized: true,
+  },
+  async rewrites() {
+    return [{ source: '/api/:path*', destination: 'http://localhost:3001/api/:path*' }]
   },
   async redirects() {
     return [
@@ -15,7 +19,6 @@ const nextConfig = {
       { source: '/workers', destination: '/app/workers', permanent: false },
       { source: '/notifications', destination: '/app/notifications', permanent: false },
       { source: '/connections', destination: '/app/connections', permanent: false },
-      { source: '/settings', destination: '/app/settings', permanent: false },
       { source: '/owner', destination: '/app/owner', permanent: false },
     ]
   },

@@ -17,7 +17,7 @@ export function TodayJobCard({ job, ledger }: { job: Job; ledger: JobLedger }) {
       <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
         <div className="min-w-0 flex-1 basis-[200px]">
           <Link
-            href={`/app/jobs/${job.id}`}
+            href={`/app/jobs/${job.uuid ?? job.id}`}
             className="focus-ring inline-flex items-center gap-1.5 rounded-[6px] text-base font-[450] tracking-[-0.022em] text-snow hover:text-arc sm:text-lg"
           >
             {job.id} · {job.name}

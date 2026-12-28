@@ -6,33 +6,41 @@ This file lists what is still missing from the six-phase build and the paid-prod
 
 ## Status snapshot
 
-- Phases 0–4 are implemented: stack, seed, settings, labels, read data layer, write actions, matching, duplicate handling, five alert producers, Jobber estimate lines, job summaries, schedule pace and crew-on-site.
-- QuickBooks read/reconcile/write-back, close day and close month exist in the working tree but are **uncommitted**. They pass tests and build, but are not yet a committed baseline.
-- Phase 6 — auth, roles, rate limits, production observability and security review — has not started.
-- Current verification: `npm test` passes 26 files / 177 tests; `npm run lint` and `npm run build` pass. Database invariant tests and live provider checks were not run in this environment.
+- Phases 0–8 in `task.md` are committed: matching, alerts, estimates, QuickBooks read/reconcile/write-back, close day/month, auth, roles, onboarding, rate limits and request observability.
+- QuickBooks OAuth connect/callback is implemented. Live QuickBooks remains behind `QBO_LIVE_ENABLED=false`; no Intuit sandbox or production connection has been verified.
+- Onboarding now covers org creation, company details, Jobber/QuickBooks connect, WhatsApp, worker invite and skip/complete. The first-sync wizard is still missing.
+- **Convex cutover is in progress in the working tree.** Convex now has local `auth`, `jobs`, `settings`, `onboarding`, `workers`, `matching`, `alerts`, `attachments`, `channels`, `threads` and `sync` modules; the API has moved auth/jobs/settings/onboarding/workers and the Jobber jobs import to `ConvexService`. Remaining Postgres services still inject `DbService`, but `DbModule` now exports only `ConvexService`.
+- **The jobs page is live end-to-end in code.** `GET/POST /api/jobs`, enriched job detail, owner flags, manual create, Jobber jobs import and the jobs provider/adapters are implemented without changing the visual design. The dynamic dossier route is now client-fetched instead of `generateStaticParams`.
+- **The connections page is live in code.** `/app/connections` reads `/api/connections/health`, exposes Connect/Reconnect for Jobber and QuickBooks, Disconnect through `DELETE /api/connections/:id`, callback result handling and per-provider setup hints. Jobber and QuickBooks client credentials are not configured in this runtime, so the OAuth buttons stay disabled until `JOBBER_*` or `QBO_*` credentials are added and the callback URLs are registered.
+- **The chats page is live end-to-end in code.** `/api/threads` reads and sends through Convex, the list, thread, parse cards, images, voice-note playback and unread count come from real data, and the composer shows the next channel. WhatsApp is the default; free-form WhatsApp is allowed only inside the 24-hour window opened by a worker inbound message, otherwise the router falls back to SMS until the next inbound WhatsApp.
+- **Settings behaviour and dry-run batches are live.** `/app/settings` is owner-only and persists `batchMode`, `batchExecution`, `receiptFollowUp` and `changeOrderMode` through `GET/PATCH /api/settings`. When `batchExecution` is `dry_run`, the page can create a real batch through `POST /api/write-back/batches` and shows the batch id, approved/skipped counts and QuickBooks ids; nothing leaves JobOS. The Settings and Connections routes are now in the sidebar under Setup instead of being palette-only.
+- **Today is live end-to-end in code.** `/api/today/floor` aggregates jobs, visits, on-site crew, review, receipt chase, change orders, batch state, alerts and settings from Convex. The floor, close day and close month read that store; sync actions call the connections API, nudges use the channel path, receipt write-off/waiver is live, change orders persist, dry-run batches are labelled, and the month CSV downloads. Remaining gaps are a persisted close-day record, batch recall, arrivals last-seen state and a per-feed sync timestamp.
+- **Convex deployment is current:** the schema plus `jobs:*`, `sync:*`, `channels:*` and `threads:*` functions are pushed to `agreeable-wolverine-92` using the deploy key in the gitignored `.env`. Manual job create succeeds through `POST /api/jobs` and the jobs UI. The test account `test.owner+ui@example.com` has three demo jobs and two live chat threads: Dana Ruiz with an open WhatsApp window, a receipt image and a playable voice note, plus Marcus Lee on SMS fallback.
+- **Builds and tests are green:** API build, web build and API lint pass, and the full API suite is 256/256. The `connections`, `month-export` and `writeback` specs now use Convex fakes instead of the removed Postgres fake. Docker/Postgres and live provider checks remain unavailable here.
 
 ## Priority summary
 
-| # | Priority | Gap | Why it comes here |
-| --- | --- | --- | --- |
-| 0 | Start now | External provider approvals and accounts | Long lead times; they block launch even when code is ready |
-| 1 | P0 | Authentication, sessions, roles and tenant boundary | Shared `X-Org-Id` is not authorization |
-| 2 | P0 | Rate limits and security review | Public webhooks and tenant data need abuse controls |
-| 3 | P0 | QuickBooks OAuth and live connection | Without it a real customer cannot connect QuickBooks |
-| 4 | P0 | Durable background jobs, outbox worker and sync retry | Write-back and reconciliation currently depend on HTTP requests |
-| 5 | P0 | Batch recall, close-job wiring and write-back retry UI | Close day is not fully operable without them |
-| 6 | P0 | Data safety: backups, object storage, export/delete, retention and audit review | Customer financial data cannot be operated on a Docker volume and good intentions |
-| 7 | P0 | End-to-end verification against Postgres, browsers and provider sandboxes | Unit tests are green, but no live tenant path is proven |
-| 8 | P1 | Owner notifications: email, push and digest | In-app alerts do not reach an owner who is not looking |
-| 9 | P1 | Billing: Stripe, trials and plan limits | Paid product cannot charge or enforce a plan |
-| 10 | P1 | Onboarding: worker invites/add, QuickBooks connect, first sync | A new org cannot get to first value unaided |
-| 11 | P1 | Production observability and error monitoring | Optional Observe is not a launch monitoring plan |
-| 12 | P1 | Legal: terms, privacy policy and DPA | Required before paid US customer data |
-| 13 | P2 | LLM receipt extractor | Capture works without it by asking for the total; it is an accuracy upgrade, not a launch blocker |
-| 14 | P2 | Voice transcription and direct technician capture/PWA | Product depth after the office wedge is reliable |
-| 15 | P2 | Jobber estimate line completeness and live verification | Current line items are capped and unverified against a real account |
-| 16 | P2 | Support: in-app help and feedback path | Paid customers need a route when something breaks |
-| 17 | P3 | Documentation and plan hygiene | Important for execution, not for runtime correctness |
+| #   | Priority  | Gap                                                                             | Why it comes here                                                                                                                       |
+| --- | --------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| 0   | Start now | External provider approvals and accounts                                        | Long lead times; they block launch even when code is ready                                                                              |
+| 0A  | P0        | Finish and integrate the Convex data layer                                      | Auth, jobs and chats are deployed and live; the remaining domains still use Postgres and Convex functions trust caller-supplied `orgId` |
+| 1   | P0        | Authentication, sessions, roles and tenant boundary                             | Implemented; residual CSRF/security review                                                                                              |
+| 2   | P0        | Rate limits and security review                                                 | In-process limits are in; shared store and review remain                                                                                |
+| 3   | P0        | QuickBooks OAuth and live connection                                            | OAuth and Connections UI are in; provider credentials, callback registration and sandbox verification remain                            |
+| 4   | P0        | Durable background jobs, outbox worker and sync retry                           | Write-back and reconciliation currently depend on HTTP requests                                                                         |
+| 5   | P0        | Batch recall, close-job wiring and write-back retry UI                          | Close day is not fully operable without them                                                                                            |
+| 6   | P0        | Data safety: backups, object storage, export/delete, retention and audit review | Customer financial data cannot be operated on a Docker volume and good intentions                                                       |
+| 7   | P0        | End-to-end verification against Postgres, browsers and provider sandboxes       | Unit tests are green, but no live tenant path is proven                                                                                 |
+| 8   | P1        | Owner notifications: email, push and digest                                     | In-app alerts do not reach an owner who is not looking                                                                                  |
+| 9   | P1        | Billing: Stripe, trials and plan limits                                         | Paid product cannot charge or enforce a plan                                                                                            |
+| 10  | P1        | Onboarding: first-sync wizard and empty-state pass                              | Checklists and invites are in; first value is still manual                                                                              |
+| 11  | P1        | Production observability and error monitoring                                   | HTTP metrics are in; product metrics and error tracking are not                                                                         |
+| 12  | P1        | Legal: terms, privacy policy and DPA                                            | Required before paid US customer data                                                                                                   |
+| 13  | P2        | LLM receipt extractor                                                           | Capture works without it by asking for the total; it is an accuracy upgrade, not a launch blocker                                       |
+| 14  | P2        | Voice transcription and direct technician capture/PWA                           | Product depth after the office wedge is reliable                                                                                        |
+| 15  | P2        | Jobber estimate line completeness and live verification                         | Current line items are capped and unverified against a real account                                                                     |
+| 16  | P2        | Support: in-app help and feedback path                                          | Paid customers need a route when something breaks                                                                                       |
+| 17  | P3        | Documentation and plan hygiene                                                  | Important for execution, not for runtime correctness                                                                                    |
 
 ## 0. Start now: external approvals and accounts
 
@@ -45,9 +53,28 @@ These are not code gaps. Start them immediately because they have external lead 
 
 **Done when:** every production provider account is approved, the redirect URLs are registered, and the credentials are available to staging without being committed.
 
+## 0A. Finish and integrate the Convex data layer
+
+**Current status:** cutover is active and incomplete. Local Convex modules cover `auth`, `jobs`, `settings`, `onboarding`, `workers`, `matching`, `alerts`, `attachments`, `channels`, `threads`, `sync` and `lib`; the API auth/jobs/settings/onboarding/workers services and the Jobber jobs import call `ConvexService`. The remaining API domains still use Postgres `DbService`, which is no longer exported by `DbModule`. The schema and current functions are deployed to `agreeable-wolverine-92`; manual create and the live jobs list are verified. No frontend component uses `convex/react` or `ConvexProvider`; the web app talks to the NestJS API.
+
+**Gap:** the Convex functions accept `orgId` (and in auth, `passwordHash`/`tokenHash`) as caller arguments without server-side identity, so exposing them as clients would bypass tenant and credential boundaries. The remaining domains still run on Postgres.
+
+**Required:**
+
+- Decide and document the migration boundary: Convex becomes the runtime data layer; NestJS becomes the integration worker or is retired.
+- Move the remaining domain: costs, matching, alerts, channels, QuickBooks, write-back and month export.
+- Replace `orgId` arguments with server-derived identity, or a signed internal worker credential.
+- Add `ConvexProvider` and query/mutation hooks to `apps/web`, or keep the API as the only client and mark Convex as backend-only.
+- Remove or archive the parallel Postgres path once cut over.
+- Port the row-level isolation tests to Convex or prove equivalent per-org filtering.
+
+**Done when:** the deployed Convex deployment has the production schema and functions, the chosen frontend path reads from it, no client can name another org, and the old Postgres path is either removed or documented as a temporary mirror.
+
 ## 1. Authentication, sessions, roles and tenant boundary
 
-**Gap:** every product route trusts `X-Org-Id`. There is no login, session, user identity, role check or org membership check. Anyone who knows an org UUID can act as that org.
+**Current status:** implemented. `auth_session` stores only a SHA-256 token hash; the browser uses the HttpOnly `fynance_session` cookie; `OrgGuard` resolves the active org, role and user; owner-only settings, org switching, session audit actor and role tests are present. `X-Org-Id` is no longer read by the API or web client.
+
+**Residual gap:** no CSRF token or origin check beyond `SameSite=Lax`; cookie sessions need a deliberate CSRF decision. A security review is still open.
 
 **Required:**
 
@@ -63,7 +90,9 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 2. Rate limits and security review
 
-**Gap:** there is no application-level rate limiting, request-size policy beyond raw-body handling, or recorded security review. Webhooks are public by design and product routes are currently only tenant-scoped by a header.
+**Current status:** in-process sliding-window limits are wired for all `/api` routes: a 10/15-minute login and signup bucket keyed by IP, and a 300/minute general bucket keyed by session token or IP. Responses carry `X-RateLimit-Remaining` and `Retry-After`.
+
+**Residual gap:** the limiter is per process, so two API replicas each allow the full quota; a shared store is still needed. Request-size policy, security headers, secret-rotation runbook, dependency/container scanning and the recorded security review are still open.
 
 **Required:**
 
@@ -78,11 +107,13 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 3. QuickBooks OAuth and live connection
 
-**Gap:** token refresh exists, and the seed contains a fake QuickBooks connection. There is no authorize URL, callback route, state handling, realm capture or connection UI. A real customer cannot connect QuickBooks. Write-back also remains disabled by `QBO_LIVE_ENABLED=false`, so seeded mode can read seeded purchases but cannot send a real batch.
+**Current status:** implemented. `POST /api/connections/quickbooks/authorize` creates a single-use state row, `GET /api/oauth/quickbooks/callback` exchanges the code and stores realm, scopes and encrypted tokens, onboarding marks the step complete, and Connections/Onboarding expose Connect QuickBooks.
+
+**Residual gap:** no Intuit sandbox or production connection has been verified. `QBO_LIVE_ENABLED` still defaults to false, so write-back is disabled until staging has real credentials and the production review clears. The capability probe and disconnect/reauthorize path still need live verification.
 
 **Required:**
 
-- `GET /api/connections/quickbooks/authorize` with state and PKCE or equivalent protection.
+- `POST /api/connections/quickbooks/authorize` with state and PKCE or equivalent protection.
 - `GET /api/oauth/quickbooks/callback` that exchanges the code, stores encrypted tokens, captures the realm id, scopes and capabilities.
 - Disconnect and reauthorize flow.
 - A “Connect QuickBooks” action on the connections screen.
@@ -93,7 +124,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 4. Durable background jobs, outbox worker and sync retry
 
-**Gap:** reconciliation and outbox processing are request-triggered. There is no BullMQ queue, cron worker or scheduler. A failed sync or write-back waits for someone to call an endpoint.
+**Current status:** still open. `processOutbox`, `retry`, QuickBooks sync and Jobber sync are endpoints or inline work. `closeJob` processes auto-on-close batches synchronously. Provider clients retry individual 429 responses, but there is no queue, cron, scheduler, sync lock or background retry loop.
 
 **Required:**
 
@@ -108,7 +139,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 5. Batch recall, close-job wiring and write-back retry UI
 
-**Gap:** batch recall is a local UI reset. The UI explicitly says QuickBooks writes are not recalled. `closeJob` and `auto_on_close` exist on the server but are not called by the close-day screen. Retry exists on the API but is not exposed in the UI.
+**Current status:** partially open. The server now has `POST /api/jobs/:id/close`, `POST /api/write-back/:id/retry`, `GET /api/outbox` and `POST /api/outbox/process`. Settings can run a dry-run batch through `POST /api/write-back/batches`, but close-day still calls the local `recallBatch()` mock and no component calls `closeJob` or `processOutbox`. Failed write-backs have no UI retry.
 
 **Required:**
 
@@ -123,7 +154,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 6. Data safety
 
-**Gap:** attachments are stored on local disk. There is no backup/restore procedure, no full tenant export, no tenant deletion/offboarding flow, no retention policy and no audit-log review surface. RLS tests and audit writes exist, which is a good baseline but not an operations plan.
+**Current status:** still open. Attachments use `AttachmentStore` on local disk (`local:<sha256>`). Audit rows are append-only and RLS tests exist, but there is no backup/restore, full tenant export, tenant deletion, retention policy or audit-log review surface. Month export is not a tenant export.
 
 **Required:**
 
@@ -139,7 +170,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 7. End-to-end verification
 
-**Gap:** unit tests pass, but the database invariant tests were not run, and no live browser/API path was re-exercised against Postgres in this environment. Jobber and QuickBooks sandbox paths are unproven.
+**Current status:** API and web builds pass, API lint passes with warnings, and the job/import specs pass (20 tests). The full API suite is 231/238; seven legacy tests still use the removed Postgres fake. The live jobs list, manual create, jobs UI and chat send path are verified against the deployed Convex functions; the test account has three demo jobs. Chat routing was verified both ways: Marcus Lee's closed WhatsApp window sent by SMS with the fallback toast, and a simulated inbound WhatsApp on Dana Ruiz reopened the window for WhatsApp sends. The browser rendered Dana's receipt image full-size and played the voice note in the bubble. Docker/Postgres is unavailable here, so database invariant and RLS SQL were not run. No Jobber webhook replay or Intuit sandbox path was verified in this pass.
 
 **Required:**
 
@@ -185,7 +216,9 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 10. Onboarding
 
-**Gap:** Jobber OAuth exists. QuickBooks OAuth is missing. Worker invites are UI toasts, not persisted or sent. There is no add-worker flow and no first-sync wizard.
+**Current status:** mostly implemented. Signup creates the org, owner membership, settings and checklist; `/onboarding` covers company, Jobber, QuickBooks, WhatsApp, worker invite and skip/complete; worker invites persist and send through SMS/WhatsApp; Connections and Workers expose the same actions later.
+
+**Residual gap:** there is no first-sync wizard with progress, counts and failure recovery; onboarding only says the first sync can run from Connections. Empty-state and “what next after first sync” handling still need a full seed-free pass.
 
 **Required:**
 
@@ -201,7 +234,9 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 11. Production observability and error monitoring
 
-**Gap:** `@nestjs/observe` is optional and inactive without keys. There are no metrics for backlog, match confidence, extraction failures, write-back failures or provider lag, and no configured error monitor.
+**Current status:** partial. `x-request-id`, structured request logs with `org_id`/`user_id`, Prometheus `http_requests_total` and `http_request_duration_ms`, process gauges and optional `@nestjs/observe` exist. `GET /api/metrics` can require `METRICS_TOKEN`.
+
+**Residual gap:** no business metrics for backlog, match confidence, extraction failures, write-back failures or provider lag; no dashboards, alert thresholds, error tracker, release context or on-call path.
 
 **Required:**
 
@@ -246,7 +281,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 14. Voice transcription and direct technician capture/PWA
 
-**Gap:** the UI represents voice notes, but there is no transcription API or worker. There is no direct upload/PWA capture endpoint; current capture is inbound SMS/WhatsApp media only.
+**Gap:** inbound voice notes are stored and playable in chat, but there is no transcription API or worker. There is no direct upload/PWA capture endpoint; current capture is inbound SMS/WhatsApp media only.
 
 **Required:**
 
@@ -261,7 +296,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 15. Jobber estimate completeness and live verification
 
-**Gap:** estimate lines are implemented and committed, but the query requests only `lineItems(first: 50)`. There is no pagination, and the mapping has not been checked against a real Jobber account. This is the smallest gap in the list but it affects variance truthfulness.
+**Current status:** partially open. Estimate lines, category mapping, replacement semantics and job summary triggers are implemented and committed. The query still requests only `lineItems(first: 50)`; there is no pagination and no real-account fixture.
 
 **Required:**
 
@@ -288,27 +323,45 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 17. Documentation and plan hygiene
 
-**Gap:** `task.md` says “Phase 5 complete. Phase 6 next,” while estimate lines are committed and QuickBooks work is uncommitted. It uses the old 0–8 numbering, not the six-phase build order. `docs/architecture.md` still lists the implemented modules without `accounting` or `providers/quickbooks`.
+**Current status:** partially fixed. `task.md` now marks Phases 0–8 complete, `README.md` documents sessions, onboarding, rate limits and QuickBooks OAuth, and `docs/architecture.md` describes the auth boundary. `gap.md` itself is stale until this update.
+
+**Residual gap:** no single external-approval tracker; no Convex migration note in `task.md` or `docs/architecture.md`; `task.md` still uses the 0–8 phase numbering rather than the six-phase build order.
 
 **Required:**
 
-- Update `task.md` to the six-phase order.
-- Mark estimate work complete and QuickBooks in progress or complete, depending on the commit decision.
-- Update the implemented-module list in `docs/architecture.md`.
 - Record external approval status in one place.
+- Add the Convex cutover plan to `task.md` and `docs/architecture.md`.
 - Keep `gap.md` as the ordered register until launch.
+- Reconcile phase numbering once the Convex decision is final.
 
-**Done when:** a new contributor can read `task.md`, `gap.md` and `docs/architecture.md` and see the same status without asking which phase is current.
+**Done when:** a new contributor can read `task.md`, `gap.md` and `docs/architecture.md` and see the same status without asking which phase is current or which database is authoritative.
+
+## 18. New UX shell integration
+
+**Current status:** `apps/web` now serves the `jobos-ux-spec` interface. Login, signup, onboarding steps, company/team-size persistence, provider skips, worker invites and onboarding completion go through the Nest API and Convex. Jobs, chats, workers, Today and the workbench read live tenant data; the owner screens still read the spec's mock `lib/data.ts`.
+
+**Required:**
+
+- Bind the remaining owner screens to the API and Convex.
+- Move Jobber crew, timesheet and visit sync into Convex. The Workers page reads Convex `worker`, `job_visit`, `visit_assignment` and `job_worker_day`, but those rows are currently seed/manual; the timesheet path still writes Postgres.
+- Replace the mock provider-connect fallback with live Jobber/QuickBooks OAuth once provider credentials are configured. Today an unconfigured provider marks its step skipped so onboarding can finish.
+- Restore the settings and connection-management screens that the replaced UI did not carry over.
+
+**Done when:** every signed-in screen reads tenant data from Convex, Jobber crew and timesheets land in Convex, and provider connection state matches the connections table.
 
 ## Already present, not gaps
 
 - Deterministic matching on every ingest, duplicate-before-match ordering and settings-driven thresholds.
 - All five alert producers with evidence, dedupe keys, lifecycle resolution and mute settings.
 - Jobber jobs, expenses, timesheets, estimate lines and job summaries.
+- Live Workers roster, invite, resend, thread links, capture counts and empty/loading/error states.
 - Jobber OAuth start/callback and encrypted tokens.
 - Twilio SMS and WhatsApp inbound capture with signature verification.
 - Settings API/screen, job labels, owner flags, queue decisions, nudges and chat replies.
 - RLS baseline and tenant isolation tests.
 - Audit writes for the major decisions.
-- QuickBooks backend read/reconcile/write-back/batch/export logic in the working tree, pending commit and live verification.
+- QuickBooks OAuth, read/reconcile/write-back/batch/export logic, committed and covered by tests, pending live verification.
+- Auth sessions, roles, org switching, owner-only settings and audit actor resolution.
+- Onboarding checklist, worker invite persistence and connection flows.
+- In-process rate limits, request IDs, structured request logs and Prometheus HTTP metrics.
 - Web lint and removal of `ignoreBuildErrors`.

@@ -3,8 +3,7 @@
 import Link from 'next/link'
 import { useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Flag, TriangleAlert } from 'lucide-react'
-import { PEOPLE, TODAY, timeAgo, usd } from '@/lib/data'
-import { useReadData } from '@/lib/read-data'
+import { JOBS, PEOPLE, TODAY, timeAgo, usd } from '@/lib/data'
 import { cn } from '@/lib/utils'
 import { Eyebrow, MoneyBar, PaceBars, SourceChip } from '../atoms'
 import { useQueue } from '../queue-store'
@@ -12,8 +11,7 @@ import { useQueue } from '../queue-store'
 type Panel = 'photos' | 'timeline' | null
 
 export function OwnerView() {
-  const { ledgers, atRisk, matched, state, addOwnerFlag } = useQueue()
-  const { jobs } = useReadData()
+  const { ledgers, atRisk, matched, state, addOwnerFlag, pushToast } = useQueue()
   const scroller = useRef<HTMLDivElement>(null)
   const [index, setIndex] = useState(0)
   const [panels, setPanels] = useState<Record<string, Panel>>({})
@@ -21,14 +19,14 @@ export function OwnerView() {
   const [flagText, setFlagText] = useState('')
 
   const needsAttention = (id: string) => {
-    const job = jobs.find((j) => j.id === id)
+    const job = JOBS.find((j) => j.id === id)
     const l = ledgers[id]
     if (!job || !l) return false
     return job.flags.length > 0 || l.burning || l.unknown > 0
   }
 
-  const ordered = [...jobs].sort((a, b) => Number(needsAttention(b.id)) - Number(needsAttention(a.id)))
-  const attentionCount = jobs.filter((j) => needsAttention(j.id)).length
+  const ordered = [...JOBS].sort((a, b) => Number(needsAttention(b.id)) - Number(needsAttention(a.id)))
+  const attentionCount = JOBS.filter((j) => needsAttention(j.id)).length
 
   const goTo = (i: number) => {
     const n = Math.max(0, Math.min(ordered.length - 1, i))
@@ -37,11 +35,11 @@ export function OwnerView() {
     if (el) el.scrollTo({ left: n * el.clientWidth })
   }
 
-  const submitFlag = async (jobId: string) => {
+  const submitFlag = (jobId: string) => {
     const text = flagText.trim()
     if (!text) return
-    const saved = await addOwnerFlag(jobId, text)
-    if (!saved) return
+    addOwnerFlag(jobId, text)
+    pushToast(`Flagged for the office · ${jobId}`)
     setFlagText('')
     setFlagJob(null)
   }
@@ -250,7 +248,7 @@ export function OwnerView() {
                       className="mt-3"
                       onSubmit={(e) => {
                         e.preventDefault()
-                        void submitFlag(job.id)
+                        submitFlag(job.id)
                       }}
                     >
                       <label className="sr-only" htmlFor={`owner-flag-${job.id}`}>

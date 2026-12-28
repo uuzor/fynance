@@ -37,6 +37,11 @@ export class WritebackController {
     return this.writeback.list(orgId, status);
   }
 
+  @Get('write-back/eligible')
+  eligible(@OrgId() orgId: string, @Query('jobId') jobId?: string) {
+    return this.writeback.eligible(orgId, jobId);
+  }
+
   @Get('write-back/batches/:batchId')
   getBatch(@OrgId() orgId: string, @Param('batchId') batchId: string) {
     return this.writeback.getBatch(orgId, batchId);
@@ -57,13 +62,21 @@ export class WritebackController {
     });
     let processed: Awaited<ReturnType<WritebackService['processOutbox']>> | null =
       null;
-    if (created.batchId && input.process !== false) {
+    if (created.batchId && input.process !== false && created.mode === 'live') {
       processed = await this.writeback.processOutbox(orgId, 100);
     }
     const batch = created.batchId
       ? await this.writeback.getBatch(orgId, created.batchId)
       : null;
     return { ...created, batch, processed };
+  }
+
+  @Post('write-back/batches/:batchId/recall')
+  recall(
+    @OrgId() orgId: string,
+    @Param('batchId') batchId: string,
+  ) {
+    return this.writeback.recallBatch(orgId, batchId);
   }
 
   @Post('write-back/:id/retry')

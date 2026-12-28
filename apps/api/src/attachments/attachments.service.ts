@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { optionalEnv } from '../config/env.js';
-import { DbService } from '../db/db.service.js';
+import { ConvexService } from '../db/convex.service.js';
 
 export interface AttachmentFile {
   path: string;
@@ -19,19 +19,16 @@ interface AttachmentRow {
 
 @Injectable()
 export class AttachmentsService {
-  constructor(private readonly db: DbService) {}
+  constructor(private readonly convex: ConvexService) {}
 
   private get directory(): string {
     return resolve(optionalEnv('ATTACHMENT_DIR') ?? '.data/attachments');
   }
 
   async open(orgId: string, attachmentId: string): Promise<AttachmentFile> {
-    const row = await this.db.withOrg(orgId, async (client) => {
-      const result = await client.query<AttachmentRow>(
-        `select storage_key, content_type, size_bytes from attachment where id = $1`,
-        [attachmentId],
-      );
-      return result.rows[0] ?? null;
+    const row = await this.convex.query<AttachmentRow | null>('attachments:open', {
+      orgId,
+      attachmentId,
     });
     if (!row) throw new NotFoundException('attachment not found');
 

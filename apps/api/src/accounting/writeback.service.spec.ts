@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionsService } from '../connections/connections.service.js';
+import type { ConvexService } from '../db/convex.service.js';
 import type { DbService } from '../db/db.service.js';
 import type { QuickBooksClient } from '../providers/quickbooks/quickbooks.client.js';
 import { WritebackService } from './writeback.service.js';
@@ -21,6 +22,7 @@ function setup(options: {
   connection?: unknown;
   context?: Record<string, unknown> | null;
   live?: boolean;
+  convex?: unknown;
 }) {
   const original = process.env.QBO_LIVE_ENABLED;
   if (options.live) process.env.QBO_LIVE_ENABLED = 'true';
@@ -61,6 +63,8 @@ function setup(options: {
     db as unknown as DbService,
     connections as unknown as ConnectionsService,
     quickbooks as unknown as QuickBooksClient,
+    undefined,
+    options.convex as ConvexService | undefined,
   );
   const restore = () => {
     if (original === undefined) delete process.env.QBO_LIVE_ENABLED;
@@ -143,6 +147,46 @@ describe('WritebackService capability gate', () => {
     try {
       await expect(service.createBatch(ORG)).rejects.toThrow(
         'QuickBooks connection is not active',
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('creates a dry-run batch without Postgres or a QuickBooks write capability', async () => {
+    const convex = {
+      query: vi.fn().mockResolvedValue({ batchExecution: 'dry_run' }),
+      mutation: vi.fn().mockResolvedValue({
+        batchId: 'QBO-2612-DRY1',
+        approved: 1,
+        skipped: 0,
+        items: [
+          {
+            writeBackId: 'wb-1',
+            costRecordId: 'cost-1',
+            status: 'succeeded',
+            externalId: 'DRY-QBO-2612-DRY1-1',
+          },
+        ],
+      }),
+    };
+    const { service, db, restore } = setup({
+      connection: null,
+      live: false,
+      convex,
+    });
+    try {
+      const result = await service.createBatch(ORG);
+      expect(result).toMatchObject({
+        batchId: 'QBO-2612-DRY1',
+        mode: 'dry_run',
+        approved: 1,
+        capability: { live: false },
+      });
+      expect(db.withOrg).not.toHaveBeenCalled();
+      expect(convex.mutation).toHaveBeenCalledWith(
+        'writeback:createDryRunBatch',
+        expect.objectContaining({ orgId: ORG, trigger: 'manual' }),
       );
     } finally {
       restore();
@@ -286,10 +330,23 @@ describe('WritebackService.closeJob', () => {
       createPurchase: vi.fn(),
       uploadAttachable: vi.fn(),
     };
+    const convex = {
+      query: vi.fn().mockResolvedValue({ batchExecution: 'live' }),
+      mutation: vi.fn().mockResolvedValue({
+        job: {
+          id: JOB,
+          status: 'completed',
+          completedAt: '2026-12-27T10:00:00.000Z',
+        },
+        batchMode,
+      }),
+    };
     const service = new WritebackService(
       db as unknown as DbService,
       connections as unknown as ConnectionsService,
       quickbooks as unknown as QuickBooksClient,
+      undefined,
+      convex as unknown as ConvexService,
     );
     const restore = () => {
       if (original === undefined) delete process.env.QBO_LIVE_ENABLED;

@@ -1,10 +1,10 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowUpRight, TriangleAlert, X } from 'lucide-react'
 import { pct, timeAgo, usd } from '@/lib/data'
-import { useReadData } from '@/lib/read-data'
+import { useJobs } from '@/lib/jobs-store'
 import { cn } from '@/lib/utils'
 import { useQueue } from '../queue-store'
 import {
@@ -39,9 +39,14 @@ export function ContextPane({
   embedded?: boolean
   onClose?: () => void
 }) {
-  const { ledger: getLedger, openCount } = useQueue()
-  const { findJob, findWorker } = useReadData()
+  const { openCount } = useQueue()
+  const { findJob, ledger: ledgerFor, ensureJob } = useJobs()
   const [sourcesOpen, setSourcesOpen] = useState(false)
+  const job = jobId ? findJob(jobId) : undefined
+
+  useEffect(() => {
+    if (jobId) void ensureJob(jobId)
+  }, [jobId, ensureJob])
 
   const closeButton = onClose ? (
     <button
@@ -54,7 +59,6 @@ export function ContextPane({
     </button>
   ) : null
 
-  const job = jobId ? findJob(jobId) : undefined
   if (!jobId || !job) {
     return (
       <aside className={cn('flex min-h-0 flex-col', className)}>
@@ -74,9 +78,7 @@ export function ContextPane({
     )
   }
 
-  const ledger = getLedger(jobId)
-  if (!ledger) return null
-
+  const ledger = ledgerFor(job)
   const asOf = job.asOf
   const v = ledger.variance
   const proj = ledger.projectedVariance
@@ -276,11 +278,19 @@ export function ContextPane({
             </div>
             <ul className="space-y-3.5">
               {crew.map((c) => {
-                const w = findWorker(c.workerId)
+                const name = c.name ?? c.workerId
+                const initials =
+                  c.initials ??
+                  name
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((part) => part[0]?.toUpperCase() ?? '')
+                    .join('')
                 return (
                   <li key={c.workerId} className="flex items-center gap-2.5">
-                    <Avatar initials={w?.initials ?? '—'} className="size-[28px]" />
-                    <span className="min-w-0 flex-1 truncate text-sm text-chalk">{w?.name ?? 'Crew'}</span>
+                    <Avatar initials={initials} className="size-[28px]" />
+                    <span className="min-w-0 flex-1 truncate text-sm text-chalk">{name}</span>
                     <span className="num text-sm text-snow">{minutesLabel(c.minutes)}</span>
                     <span className="num w-[92px] shrink-0 text-right text-2xs whitespace-nowrap text-steel">
                       from {c.since}
@@ -316,7 +326,7 @@ export function ContextPane({
 
       <div className="hair-t shrink-0 px-4 py-4">
         <Link
-          href={`/jobs/${job.id}`}
+          href={`/app/jobs/${job.uuid ?? job.id}`}
           className="focus-ring btn-ghost h-[46px] w-full justify-between px-4 text-base"
         >
           Open job dossier · {job.id}

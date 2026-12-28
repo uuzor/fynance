@@ -26,11 +26,7 @@ export function isOnboardingStep(value: unknown): value is OnboardingStep {
   );
 }
 
-/**
- * Mark one checklist step completed (from an OAuth callback, invite, mobile
- * connect action, etc.) and roll up overall completion. No-op for orgs that
- * predate onboarding and therefore have no row.
- */
+/** Postgres fallback retained while the remaining domains finish moving. */
 export async function markOnboardingStepCompleted(
   client: PoolClient,
   orgId: string,
@@ -47,7 +43,7 @@ export async function markOnboardingStepCompleted(
   await recomputeOnboardingCompletion(client, orgId);
 }
 
-/** Skip a pending step. A step already completed stays completed. */
+/** Postgres fallback retained while the remaining domains finish moving. */
 export async function markOnboardingStepSkipped(
   client: PoolClient,
   orgId: string,
@@ -63,6 +59,7 @@ export async function markOnboardingStepSkipped(
   await recomputeOnboardingCompletion(client, orgId);
 }
 
+/** Postgres fallback retained while the remaining domains finish moving. */
 export async function recomputeOnboardingCompletion(
   client: PoolClient,
   orgId: string,

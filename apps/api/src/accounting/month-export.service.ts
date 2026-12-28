@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { DbService } from '../db/db.service.js';
+import { ConvexService } from '../db/convex.service.js';
 
 export interface MonthExportCost {
   id: string;
@@ -118,15 +118,15 @@ interface ClosedJobRow {
 }
 
 interface BatchRow {
-  batch_id: string;
+  batchId: string;
   trigger: string | null;
-  created_at: Date | string;
+  createdAt: Date | string;
   entries: number | string;
   succeeded: number | string;
-  needs_attention: number | string;
-  total_cents: number | string | null;
-  succeeded_cents: number | string | null;
-  quickbooks_ids: string[] | null;
+  needsAttention: number | string;
+  totalCents: number | string | null;
+  succeededCents: number | string | null;
+  quickBooksIds: string[] | null;
 }
 
 function isoDay(value: Date | string | null): string | null {
@@ -263,206 +263,98 @@ export function monthExportToCsv(data: MonthExport): string {
 
 @Injectable()
 export class MonthExportService {
-  constructor(private readonly db: DbService) {}
+  constructor(private readonly convex: ConvexService) {}
 
   async build(orgId: string, month?: string): Promise<MonthExport> {
     const period = parseMonth(month);
-    return this.db.withOrg(orgId, async (client) => {
-      const [costRows, writtenOffRows, closedJobRows, batchRows] =
-        await Promise.all([
-          client.query<CostRow>(
-            `select cr.id, cr.incurred_on, cr.amount_cents,
-                    ca.amount_cents as allocated_cents,
-                    cr.vendor_name_raw, cr.description, cr.status::text,
-                    cr.source::text, cr.source_provider::text,
-                    cr.source_external_id,
-                    j.id as job_id,
-                    coalesce(nullif(j.display_name, ''), nullif(j.title, ''),
-                             j.job_number, left(j.id::text, 8)) as job_label,
-                    j.job_number, j.reference,
-                    wb.status::text as write_back_status,
-                    wb.external_id,
-                    (
-                      select md.features->>'reason'
-                        from match_decision md
-                       where md.cost_record_id = cr.id
-                         and md.features ? 'writeOff'
-                       order by md.decided_at desc, md.id desc
-                       limit 1
-                    ) as reason
-               from cost_record cr
-               left join cost_allocation ca on ca.cost_record_id = cr.id
-               left join job j on j.id = ca.job_id
-               left join lateral (
-                 select status, external_id
-                   from write_back
-                  where cost_record_id = cr.id
-                  order by created_at desc
-                  limit 1
-               ) wb on true
-              where cr.status <> 'superseded'
-                and cr.superseded_by_id is null
-                and cr.incurred_on >= $1::date
-                and cr.incurred_on < $2::date
-              order by cr.incurred_on, cr.id, ca.created_at`,
-            [period.start, period.end],
-          ),
-          client.query<WrittenOffRow>(
-            `select cr.id, cr.incurred_on, cr.amount_cents, cr.vendor_name_raw,
-                    cr.description,
-                    (
-                      select md.features->>'reason'
-                        from match_decision md
-                       where md.cost_record_id = cr.id
-                         and md.features ? 'writeOff'
-                       order by md.decided_at desc, md.id desc
-                       limit 1
-                    ) as reason
-               from cost_record cr
-              where cr.status = 'ignored'
-                and cr.match_method like 'write_off:%'
-                and cr.incurred_on >= $1::date
-                and cr.incurred_on < $2::date
-              order by cr.incurred_on, cr.id`,
-            [period.start, period.end],
-          ),
-          client.query<ClosedJobRow>(
-            `select j.id, j.job_number, j.reference,
-                    coalesce(nullif(j.display_name, ''), nullif(j.title, ''),
-                             j.job_number, left(j.id::text, 8)) as label,
-                    j.status::text, j.completed_at,
-                    coalesce(s.estimated_material_cents, 0)
-                      + coalesce(s.estimated_labour_cents, 0)
-                      + coalesce(s.approved_change_order_cents, 0) as budget_cents,
-                    coalesce(s.known_material_cents, 0)
-                      + coalesce(s.known_labour_cents, 0) as known_cents,
-                    coalesce(s.variance_cents, 0) as variance_cents,
-                    s.margin_pct::float8 as margin_pct
-               from job j
-               left join job_cost_summary s on s.job_id = j.id
-              where j.completed_at >= $1::date
-                and j.completed_at < $2::date
-              order by j.completed_at, j.id`,
-            [period.start, period.end],
-          ),
-          client.query<BatchRow>(
-            `select o.payload->>'batchId' as batch_id,
-                    min(o.payload->>'trigger') as trigger,
-                    min(o.created_at) as created_at,
-                    count(*) as entries,
-                    count(*) filter (where wb.status = 'succeeded') as succeeded,
-                    count(*) filter (where wb.status in ('failed', 'needs_manual')) as needs_attention,
-                    coalesce(sum(cr.amount_cents), 0) as total_cents,
-                    coalesce(sum(cr.amount_cents) filter (where wb.status = 'succeeded'), 0) as succeeded_cents,
-                    array_remove(array_agg(wb.external_id order by wb.external_id), null) as quickbooks_ids
-               from outbox o
-               join write_back wb
-                 on wb.id = case
-                   when o.payload ? 'writeBackId' then (o.payload->>'writeBackId')::uuid
-                   else o.aggregate_id
-                 end
-               left join cost_record cr on cr.id = wb.cost_record_id
-              where o.aggregate_type = 'write_back'
-                and o.event_type = 'writeback.execute'
-                and o.payload->>'batchId' is not null
-                and o.created_at >= $1::date
-                and o.created_at < $2::date
-              group by o.payload->>'batchId'
-              order by min(o.created_at), o.payload->>'batchId'`,
-            [period.start, period.end],
-          ),
-        ]);
-
-      const costs: MonthExportCost[] = costRows.rows.map((row) => ({
-        id: row.id,
-        incurredOn: isoDay(row.incurred_on) ?? period.start,
-        amountCents: Number(row.amount_cents),
-        allocatedCents: Number(row.allocated_cents ?? 0),
-        vendor: row.vendor_name_raw,
-        description: row.description,
-        status: row.status,
-        source: row.source,
-        sourceProvider: row.source_provider,
-        sourceExternalId: row.source_external_id,
-        jobId: row.job_id,
-        jobLabel: row.job_label,
-        jobNumber: row.job_number,
-        reference: row.reference,
-        writeBackStatus: row.write_back_status,
-        quickBooksId: row.external_id,
-        reason: row.reason,
-      }));
-      const writtenOff: MonthExportWrittenOff[] = writtenOffRows.rows.map(
-        (row) => ({
-          id: row.id,
-          incurredOn: isoDay(row.incurred_on) ?? period.start,
-          amountCents: Number(row.amount_cents),
-          vendor: row.vendor_name_raw,
-          description: row.description,
-          reason: row.reason,
-        }),
-      );
-      const closedJobs: MonthExportClosedJob[] = closedJobRows.rows.map(
-        (row) => ({
-          id: row.id,
-          jobNumber: row.job_number,
-          reference: row.reference,
-          label: row.label,
-          status: row.status,
-          completedOn: isoDay(row.completed_at),
-          budgetCents: Number(row.budget_cents ?? 0),
-          knownCents: Number(row.known_cents ?? 0),
-          varianceCents: Number(row.variance_cents ?? 0),
-          marginPct: row.margin_pct == null ? null : Number(row.margin_pct),
-        }),
-      );
-      const batches: MonthExportBatch[] = batchRows.rows.map((row) => ({
-        batchId: row.batch_id,
-        trigger: row.trigger,
-        createdAt: isoDateTime(row.created_at),
-        entries: Number(row.entries),
-        succeeded: Number(row.succeeded),
-        needsAttention: Number(row.needs_attention),
-        totalCents: Number(row.total_cents ?? 0),
-        succeededCents: Number(row.succeeded_cents ?? 0),
-        quickBooksIds: row.quickbooks_ids ?? [],
-      }));
-
-      return {
-        month: period.month,
-        period: { start: period.start, end: period.end },
-        generatedAt: new Date().toISOString(),
-        summary: {
-          costRecords: costs.length,
-          allocatedCents: costs.reduce(
-            (sum, cost) => sum + cost.allocatedCents,
-            0,
-          ),
-          writtenOff: writtenOff.length,
-          writtenOffCents: writtenOff.reduce(
-            (sum, item) => sum + item.amountCents,
-            0,
-          ),
-          closedJobs: closedJobs.length,
-          batches: batches.length,
-          succeededCents: batches.reduce(
-            (sum, batch) => sum + batch.succeededCents,
-            0,
-          ),
-          missingBatches:
-            costs.filter(
-              (cost) =>
-                cost.jobId &&
-                cost.status === 'matched' &&
-                cost.source !== 'qbo' &&
-                cost.writeBackStatus == null,
-            ).length > 0,
-        },
-        costs,
-        writtenOff,
-        closedJobs,
-        batches,
-      };
+    const data = await this.convex.query<{
+      costs: CostRow[];
+      writtenOff: WrittenOffRow[];
+      closedJobs: ClosedJobRow[];
+      batches: BatchRow[];
+    }>('accounting:monthExportData', {
+      orgId,
+      start: period.start,
+      end: period.end,
     });
+
+    const costs: MonthExportCost[] = data.costs.map((row) => ({
+      id: row.id,
+      incurredOn: isoDay(row.incurred_on) ?? period.start,
+      amountCents: Number(row.amount_cents),
+      allocatedCents: Number(row.allocated_cents ?? 0),
+      vendor: row.vendor_name_raw,
+      description: row.description,
+      status: row.status,
+      source: row.source,
+      sourceProvider: row.source_provider,
+      sourceExternalId: row.source_external_id,
+      jobId: row.job_id,
+      jobLabel: row.job_label,
+      jobNumber: row.job_number,
+      reference: row.reference,
+      writeBackStatus: row.write_back_status,
+      quickBooksId: row.external_id,
+      reason: row.reason,
+    }));
+    const writtenOff: MonthExportWrittenOff[] = data.writtenOff.map((row) => ({
+      id: row.id,
+      incurredOn: isoDay(row.incurred_on) ?? period.start,
+      amountCents: Number(row.amount_cents),
+      vendor: row.vendor_name_raw,
+      description: row.description,
+      reason: row.reason,
+    }));
+    const closedJobs: MonthExportClosedJob[] = data.closedJobs.map((row) => ({
+      id: row.id,
+      jobNumber: row.job_number,
+      reference: row.reference,
+      label: row.label,
+      status: row.status,
+      completedOn: isoDay(row.completed_at),
+      budgetCents: Number(row.budget_cents ?? 0),
+      knownCents: Number(row.known_cents ?? 0),
+      varianceCents: Number(row.variance_cents ?? 0),
+      marginPct: row.margin_pct == null ? null : Number(row.margin_pct),
+    }));
+    const batches: MonthExportBatch[] = data.batches.map((row) => ({
+      batchId: row.batchId,
+      trigger: row.trigger,
+      createdAt: isoDateTime(row.createdAt),
+      entries: Number(row.entries),
+      succeeded: Number(row.succeeded),
+      needsAttention: Number(row.needsAttention),
+      totalCents: Number(row.totalCents ?? 0),
+      succeededCents: Number(row.succeededCents ?? 0),
+      quickBooksIds: row.quickBooksIds ?? [],
+    }));
+
+    return {
+      month: period.month,
+      period: { start: period.start, end: period.end },
+      generatedAt: new Date().toISOString(),
+      summary: {
+        costRecords: costs.length,
+        allocatedCents: costs.reduce((sum, cost) => sum + cost.allocatedCents, 0),
+        writtenOff: writtenOff.length,
+        writtenOffCents: writtenOff.reduce((sum, item) => sum + item.amountCents, 0),
+        closedJobs: closedJobs.length,
+        batches: batches.length,
+        succeededCents: batches.reduce((sum, batch) => sum + batch.succeededCents, 0),
+        missingBatches:
+          costs.filter(
+            (cost) =>
+              cost.jobId &&
+              cost.status === 'matched' &&
+              cost.source !== 'qbo' &&
+              cost.writeBackStatus == null,
+          ).length > 0,
+      },
+      costs,
+      writtenOff,
+      closedJobs,
+      batches,
+    };
   }
+
 }

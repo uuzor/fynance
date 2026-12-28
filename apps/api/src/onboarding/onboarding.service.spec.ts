@@ -1,161 +1,145 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DbService } from '../db/db.service.js';
-import { OnboardingService } from './onboarding.service.js';
+import type { ConvexService } from '../db/convex.service.js';
+import { OnboardingService, type OnboardingState } from './onboarding.service.js';
+import { ONBOARDING_STEPS, type StepStatus } from './step-state.js';
 
 const ORG_ID = 'f1a2b3c4-0000-4000-8000-000000000001';
 
-function asString(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return '';
+interface FakeState {
+  orgName: string;
+  employeeCount: number | null;
+  statuses: Record<(typeof ONBOARDING_STEPS)[number], StepStatus>;
+  whatsappNumber: string | null;
+  completedAt: string | null;
+  connections: Array<{ id: string; provider: 'jobber' | 'quickbooks'; display_name: string | null; last_synced_at: string | null }>;
+  workerCount: number;
+  legacy: boolean;
 }
 
-interface OnboardingRow {
-  employee_count: number | null;
-  company_status: 'pending' | 'completed' | 'skipped';
-  jobber_status: 'pending' | 'completed' | 'skipped';
-  quickbooks_status: 'pending' | 'completed' | 'skipped';
-  whatsapp_status: 'pending' | 'completed' | 'skipped';
-  whatsapp_number: string | null;
-  team_status: 'pending' | 'completed' | 'skipped';
-  completed_at: Date | null;
-}
-
-function freshOnboarding(): OnboardingRow {
+function freshState(options: { legacy?: boolean } = {}): FakeState {
   return {
-    employee_count: null,
-    company_status: 'pending',
-    jobber_status: 'pending',
-    quickbooks_status: 'pending',
-    whatsapp_status: 'pending',
-    whatsapp_number: null,
-    team_status: 'pending',
-    completed_at: null,
+    orgName: 'New Co',
+    employeeCount: null,
+    statuses: {
+      company: 'pending',
+      jobber: 'pending',
+      quickbooks: 'pending',
+      whatsapp: 'pending',
+      team: 'pending',
+    },
+    whatsappNumber: null,
+    completedAt: null,
+    connections: [],
+    workerCount: 0,
+    legacy: options.legacy ?? false,
   };
 }
 
-function fakeDb(options: { legacy?: boolean } = {}) {
-  const org = { id: ORG_ID, name: 'New Co' };
-  let onboarding: OnboardingRow | null = options.legacy ? null : freshOnboarding();
-  const connections: Array<{
-    id: string;
-    provider: 'jobber' | 'quickbooks';
-    display_name: string | null;
-    last_synced_at: Date | null;
-  }> = [];
-  let workerCount = 0;
+function rollUp(state: FakeState) {
+  const all = ONBOARDING_STEPS.every(
+    (step) => state.statuses[step] === 'completed' || state.statuses[step] === 'skipped',
+  );
+  if (all && !state.completedAt) state.completedAt = new Date().toISOString();
+}
 
-  const ensure = (): OnboardingRow => {
-    onboarding ??= freshOnboarding();
-    return onboarding;
-  };
-  const rollUp = () => {
-    const row = onboarding;
-    if (!row) return;
-    const all = [
-      row.company_status,
-      row.jobber_status,
-      row.quickbooks_status,
-      row.whatsapp_status,
-      row.team_status,
-    ].every((status) => status === 'completed' || status === 'skipped');
-    if (all && !row.completed_at) row.completed_at = new Date();
-  };
-
-  const handler = async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('select o.id, o.name, ob.employee_count')) {
-      if (!onboarding) {
-        return {
-          rows: [
-            {
-              id: org.id,
-              name: org.name,
-              employee_count: null,
-              company_status: null,
-              jobber_status: null,
-              quickbooks_status: null,
-              whatsapp_status: null,
-              whatsapp_number: null,
-              team_status: null,
-              completed_at: null,
-            },
-          ],
-          rowCount: 1,
-        };
+function build(state: FakeState, config: { jobberConfigured: boolean; quickbooksConfigured: boolean; whatsappConfigured: boolean }): OnboardingState {
+  const active = state.connections.filter((row) =>
+    ['jobber', 'quickbooks'].includes(row.provider),
+  );
+  const jobber = active.find((row) => row.provider === 'jobber');
+  const quickbooks = active.find((row) => row.provider === 'quickbooks');
+  const steps = state.legacy
+    ? {
+        company: 'completed' as const,
+        jobber: 'completed' as const,
+        quickbooks: 'completed' as const,
+        whatsapp: 'completed' as const,
+        team: 'completed' as const,
       }
-      return {
-        rows: [{ id: org.id, name: org.name, ...onboarding }],
-        rowCount: 1,
+    : {
+        company: state.statuses.company,
+        jobber: jobber ? ('completed' as const) : state.statuses.jobber,
+        quickbooks: quickbooks ? ('completed' as const) : state.statuses.quickbooks,
+        whatsapp: state.statuses.whatsapp,
+        team: state.workerCount > 0 ? ('completed' as const) : state.statuses.team,
       };
+  const allResolved = ONBOARDING_STEPS.every(
+    (step) => steps[step] === 'completed' || steps[step] === 'skipped',
+  );
+  return {
+    orgId: ORG_ID,
+    companyName: state.orgName,
+    employeeCount: state.employeeCount,
+    steps,
+    providers: {
+      jobber: {
+        configured: config.jobberConfigured,
+        connected: Boolean(jobber),
+        connectionId: jobber?.id ?? null,
+        displayName: jobber?.display_name ?? null,
+        lastSyncedAt: jobber?.last_synced_at ?? null,
+      },
+      quickbooks: {
+        configured: config.quickbooksConfigured,
+        connected: Boolean(quickbooks),
+        connectionId: quickbooks?.id ?? null,
+        displayName: quickbooks?.display_name ?? null,
+        lastSyncedAt: quickbooks?.last_synced_at ?? null,
+      },
+      whatsapp: { configured: config.whatsappConfigured, phoneNumber: state.whatsappNumber },
+    },
+    workerCount: state.workerCount,
+    completed: state.legacy || state.completedAt !== null || allResolved,
+    completedAt: state.completedAt,
+  };
+}
+
+function fakeConvex(options: { legacy?: boolean } = {}) {
+  const state = freshState(options);
+  const calls: string[] = [];
+  const configFrom = (args: Record<string, unknown>) => ({
+    jobberConfigured: Boolean(args.jobberConfigured),
+    quickbooksConfigured: Boolean(args.quickbooksConfigured),
+    whatsappConfigured: Boolean(args.whatsappConfigured),
+  });
+
+  const query = async (path: string, args: Record<string, unknown>) => {
+    calls.push(path);
+    if (path === 'onboarding:getState') return build(state, configFrom(args));
+    throw new Error(`unexpected query: ${path}`);
+  };
+  const mutation = async (path: string, args: Record<string, unknown>) => {
+    calls.push(path);
+    if (path === 'onboarding:saveCompany') {
+      if (typeof args.companyName === 'string') state.orgName = args.companyName;
+      if (args.employeeCount !== undefined) state.employeeCount = args.employeeCount as number | null;
+      state.statuses.company = 'completed';
+      rollUp(state);
+      return build(state, configFrom(args));
     }
-    if (sql.includes('select distinct on (provider)')) {
-      return { rows: connections, rowCount: connections.length };
+    if (path === 'onboarding:skipStep') {
+      const step = args.step as (typeof ONBOARDING_STEPS)[number];
+      if (state.statuses[step] === 'pending') state.statuses[step] = 'skipped';
+      rollUp(state);
+      return build(state, configFrom(args));
     }
-    if (sql.includes('select count(*)::int as count from worker')) {
-      return { rows: [{ count: workerCount }], rowCount: 1 };
+    if (path === 'onboarding:connectWhatsApp') {
+      state.statuses.whatsapp = 'completed';
+      if (typeof args.phoneNumber === 'string') state.whatsappNumber = args.phoneNumber;
+      rollUp(state);
+      return build(state, configFrom(args));
     }
-    if (sql.includes('insert into org_onboarding (org_id) values ($1) on conflict')) {
-      onboarding ??= freshOnboarding();
-      return { rows: [], rowCount: 1 };
-    }
-    if (sql.includes('update org set name = $2')) {
-      org.name = asString(params[1]);
-      return { rows: [], rowCount: 1 };
-    }
-    if (/update org_onboarding set employee_count = \$2/.test(sql)) {
-      ensure().employee_count = params[1] === null ? null : Number(params[1]);
-      return { rows: [], rowCount: 1 };
-    }
-    if (sql.includes("set whatsapp_status = 'completed'")) {
-      const row = ensure();
-      row.whatsapp_status = 'completed';
-      if (params[1] !== null && params[1] !== undefined) {
-        row.whatsapp_number = asString(params[1]);
+    if (path === 'onboarding:complete') {
+      for (const step of ONBOARDING_STEPS) {
+        if (state.statuses[step] === 'pending') state.statuses[step] = 'skipped';
       }
-      return { rows: [], rowCount: 1 };
+      rollUp(state);
+      return build(state, configFrom(args));
     }
-    const completion = /set (\w+_status) = 'completed'/.exec(sql);
-    if (completion) {
-      const column = completion[1] as keyof OnboardingRow;
-      const row = ensure();
-      (row as unknown as Record<string, unknown>)[column] = 'completed';
-      if (column === 'company_status') row.completed_at = row.completed_at ?? null;
-      return { rows: [], rowCount: 1 };
-    }
-    const skip = /set (\w+_status) = 'skipped'/.exec(sql);
-    if (skip) {
-      const column = skip[1] as keyof OnboardingRow;
-      const row = ensure();
-      if ((row as unknown as Record<string, unknown>)[column] === 'pending') {
-        (row as unknown as Record<string, unknown>)[column] = 'skipped';
-      }
-      return { rows: [], rowCount: 1 };
-    }
-    if (sql.includes('set completed_at = coalesce(completed_at, now())')) {
-      rollUp();
-      return { rows: [], rowCount: 1 };
-    }
-    return { rows: [], rowCount: 0 };
+    throw new Error(`unexpected mutation: ${path}`);
   };
 
-  const client = { query: handler };
-  const db = {
-    query: handler,
-    withOrg: async (_orgId: string, fn: (c: typeof client) => Promise<unknown>) =>
-      fn(client),
-  };
-  return {
-    db: db as unknown as DbService,
-    org,
-    get onboarding() {
-      return onboarding;
-    },
-    connections,
-    setWorkers(count: number) {
-      workerCount = count;
-    },
-  };
+  return { convex: { query, mutation } as unknown as ConvexService, state, calls };
 }
 
 function configureProviders() {
@@ -175,8 +159,8 @@ describe('OnboardingService', () => {
 
   it('returns a pending checklist for a new org with provider readiness', async () => {
     configureProviders();
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
+    const { convex } = fakeConvex();
+    const service = new OnboardingService(convex);
     const state = await service.get(ORG_ID);
     expect(state).toMatchObject({
       orgId: ORG_ID,
@@ -202,8 +186,8 @@ describe('OnboardingService', () => {
     vi.stubEnv('QBO_CLIENT_ID', '');
     vi.stubEnv('QUICKBOOKS_CLIENT_ID', '');
     vi.stubEnv('WHATSAPP_TOKEN', '');
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
+    const { convex } = fakeConvex();
+    const service = new OnboardingService(convex);
     const state = await service.get(ORG_ID);
     expect(state.providers.jobber.configured).toBe(false);
     expect(state.providers.quickbooks.configured).toBe(false);
@@ -211,39 +195,39 @@ describe('OnboardingService', () => {
   });
 
   it('treats orgs without an onboarding row as already complete', async () => {
-    const fake = fakeDb({ legacy: true });
-    const service = new OnboardingService(fake.db);
+    const { convex } = fakeConvex({ legacy: true });
+    const service = new OnboardingService(convex);
     const state = await service.get(ORG_ID);
     expect(state.completed).toBe(true);
     expect(Object.values(state.steps).every((status) => status === 'completed')).toBe(true);
   });
 
   it('reflects active connections and workers in step progress', async () => {
-    const fake = fakeDb();
-    fake.connections.push({
+    const { convex, state } = fakeConvex();
+    state.connections.push({
       id: 'conn-jobber',
       provider: 'jobber',
       display_name: 'Acme Jobber',
-      last_synced_at: new Date('2026-01-01T00:00:00.000Z'),
+      last_synced_at: '2026-01-01T00:00:00.000Z',
     });
-    fake.setWorkers(2);
-    const service = new OnboardingService(fake.db);
-    const state = await service.get(ORG_ID);
-    expect(state.providers.jobber.connected).toBe(true);
-    expect(state.steps.jobber).toBe('completed');
-    expect(state.steps.team).toBe('completed');
-    expect(state.workerCount).toBe(2);
-    expect(state.completed).toBe(false);
+    state.workerCount = 2;
+    const service = new OnboardingService(convex);
+    const next = await service.get(ORG_ID);
+    expect(next.providers.jobber.connected).toBe(true);
+    expect(next.steps.jobber).toBe('completed');
+    expect(next.steps.team).toBe('completed');
+    expect(next.workerCount).toBe(2);
+    expect(next.completed).toBe(false);
   });
 
   it('saves company name and employee count, then marks the company step complete', async () => {
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
+    const { convex, state } = fakeConvex();
+    const service = new OnboardingService(convex);
     const saved = await service.saveCompany(ORG_ID, {
       companyName: '  Summit Landscape ',
       employeeCount: 12,
     });
-    expect(fake.org.name).toBe('Summit Landscape');
+    expect(state.orgName).toBe('Summit Landscape');
     expect(saved.companyName).toBe('Summit Landscape');
     expect(saved.employeeCount).toBe(12);
     expect(saved.steps.company).toBe('completed');
@@ -251,8 +235,8 @@ describe('OnboardingService', () => {
   });
 
   it('validates company profile input', async () => {
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
+    const { convex } = fakeConvex();
+    const service = new OnboardingService(convex);
     await expect(service.saveCompany(ORG_ID, {})).rejects.toThrow(
       'companyName or employeeCount is required',
     );
@@ -268,8 +252,8 @@ describe('OnboardingService', () => {
   });
 
   it('skips pending steps without overriding completed ones', async () => {
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
+    const { convex } = fakeConvex();
+    const service = new OnboardingService(convex);
     const skipped = await service.skipStep(ORG_ID, 'jobber');
     expect(skipped.steps.jobber).toBe('skipped');
     await service.saveCompany(ORG_ID, { companyName: 'Still New Co' });
@@ -282,8 +266,8 @@ describe('OnboardingService', () => {
 
   it('connects WhatsApp only when the server is configured', async () => {
     vi.stubEnv('WHATSAPP_TOKEN', '');
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
+    const { convex, state } = fakeConvex();
+    const service = new OnboardingService(convex);
     await expect(service.connectWhatsApp(ORG_ID, {})).rejects.toThrow(
       'WhatsApp Business is not configured on this server',
     );
@@ -292,24 +276,24 @@ describe('OnboardingService', () => {
     const connected = await service.connectWhatsApp(ORG_ID, { phoneNumber: '(512) 555-0123' });
     expect(connected.steps.whatsapp).toBe('completed');
     expect(connected.providers.whatsapp.phoneNumber).toBe('+15125550123');
-    expect(fake.onboarding?.whatsapp_status).toBe('completed');
+    expect(state.statuses.whatsapp).toBe('completed');
   });
 
   it('rolls up completion only when every step is resolved', async () => {
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
-    for (const step of ['company', 'jobber', 'quickbooks', 'whatsapp']) {
+    const { convex, state } = fakeConvex();
+    const service = new OnboardingService(convex);
+    for (const step of ['company', 'jobber', 'quickbooks', 'whatsapp'] as const) {
       await service.skipStep(ORG_ID, step);
     }
-    expect(fake.onboarding?.completed_at).toBeNull();
+    expect(state.completedAt).toBeNull();
     const done = await service.skipStep(ORG_ID, 'team');
     expect(done.completed).toBe(true);
     expect(done.completedAt).not.toBeNull();
   });
 
   it('complete skips whatever remains and finishes onboarding', async () => {
-    const fake = fakeDb();
-    const service = new OnboardingService(fake.db);
+    const { convex } = fakeConvex();
+    const service = new OnboardingService(convex);
     await service.saveCompany(ORG_ID, { companyName: 'New Co', employeeCount: 4 });
     const done = await service.complete(ORG_ID);
     expect(done.completed).toBe(true);

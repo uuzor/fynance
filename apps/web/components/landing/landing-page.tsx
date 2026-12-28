@@ -47,8 +47,8 @@ function Hero() {
           className="enter-up mt-9 flex flex-wrap items-center justify-center gap-3"
           style={{ animationDelay: '250ms' }}
         >
-          <Link href="/app" className="btn-bone h-[52px] px-6 text-base">
-            Open the live workbench <ArrowRight className="size-4" aria-hidden />
+          <Link href="/signup" className="btn-bone h-[52px] px-6 text-base">
+            Create your office <ArrowRight className="size-4" aria-hidden />
           </Link>
           <a href="#how" className="btn-ghost h-[52px] px-5 text-sm">
             See how it works
@@ -56,7 +56,7 @@ function Hero() {
         </div>
 
         <p className="enter-up mt-5 text-xs text-steel" style={{ animationDelay: '310ms' }}>
-          No sign-up · Runs on G&amp;M Outdoor’s Monday afternoon
+          About ten minutes to first value · Setup saves as you go
         </p>
       </div>
 

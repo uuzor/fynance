@@ -67,7 +67,7 @@ const FAQS = [
   },
   {
     q: 'Is this a real product or a live demo?',
-    a: 'It’s a working demo built on G&M Outdoor’s Monday afternoon. Every screen you click is the app: real snapshot data, real decisions, no sign-up.',
+    a: 'It’s a working prototype built on G&M Outdoor’s Monday afternoon. Create an account, walk through setup, and every screen you click is the app: real snapshot data, real decisions.',
   },
 ]
 
@@ -125,14 +125,14 @@ export function ClosingSection() {
               Go clear the queue.
             </h2>
             <p className="mt-6 max-w-[52ch] text-base leading-relaxed text-pretty text-on-accent/90 sm:text-lg">
-              No sign-up. The demo runs on G&amp;M Outdoor’s Monday afternoon — real receipts, real threads, and three
-              items waiting for the office to decide.
+              One account, about ten minutes to first value. Connect Jobber and QuickBooks, invite your crew, and the
+              workbench opens on real receipts, real threads and three items waiting for the office.
             </p>
           </div>
 
           <div className="flex flex-col items-start gap-5 lg:items-end">
-            <Link href="/app" className="btn-bone h-[52px] px-6 text-base">
-              Open the live workbench <ArrowRight className="size-4" aria-hidden />
+            <Link href="/signup" className="btn-bone h-[52px] px-6 text-base">
+              Create your office <ArrowRight className="size-4" aria-hidden />
             </Link>
             <ul className="flex flex-wrap gap-x-5 gap-y-2 text-sm lg:justify-end">
               {CLOSING_LINKS.map((l) => (

@@ -1,188 +1,251 @@
-import { JOB_BY_ID, usd, type CostRow, type EstimateLine, type Job, type TimelineEvent } from '@/lib/data'
-import type { JobDetailResponse, JobDetailRow, JobListRow } from '@/lib/api-types'
-import { addressOf, costSource, dayLabel, minutesAgo, timeLabel } from './common'
+import type { JobDetailResponse, JobListRow } from '@/lib/api'
+import type { CostRow, CrewOnSite, Job, TimelineEvent } from '@/lib/data'
+import { usd } from '@/lib/data'
+import { addressOf, costSource, dayLabel, initialsOf, minutesAgo, timeLabel } from './common'
 
-function statusOf(status: string): Job['status'] {
+const round = (value: number) => Math.round(Number(value) || 0)
+const percent = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 : 0)
+
+export interface JobLedger {
+  estimate: number
+  known: number
+  unknown: number
+  materialSpent: number
+  materialBudget: number
+  materialPct: number
+  labourSpent: number
+  labourBudget: number
+  labourPct: number
+  schedulePct: number
+  variance: number
+  variancePct: number
+  projectedVariance: number
+  burning: boolean
+  costRows: CostRow[]
+}
+
+function jobStatus(status: string): Job['status'] {
   if (status === 'in_progress') return 'In progress'
-  if (status === 'scheduled' || status === 'unscheduled') return 'Scheduled'
-  return 'Closed'
+  if (status === 'completed' || status === 'cancelled' || status === 'archived') return 'Closed'
+  return 'Scheduled'
 }
 
-function budgets(row: JobListRow | JobDetailRow) {
-  const base = JOB_BY_ID[row.id] ?? JOB_BY_ID[row.job_number ?? '']
-  const estimatedMaterial = Number(row.estimated_material_cents ?? 0) / 100
-  const estimatedLabour = Number(row.estimated_labour_cents ?? 0) / 100
-  const quoted = Number(row.quoted_total_cents ?? 0) / 100
-  return {
-    estimate: estimatedMaterial + estimatedLabour || quoted || base?.estimate || 0,
-    materialBudget: estimatedMaterial || base?.materialBudget || 0,
-    labourBudget: estimatedLabour || base?.labourBudget || 0,
-    schedulePct: base?.schedulePct ?? (statusOf(row.status) === 'Closed' ? 100 : 0),
+function schedulePct(row: JobListRow): number {
+  if (row.schedulePct !== undefined && row.schedulePct !== null) return Number(row.schedulePct)
+  return computedSchedulePct(row.status, row.start_at, row.end_at)
+}
+
+function computedSchedulePct(
+  status: string,
+  startAt: string | null,
+  endAt: string | null,
+): number {
+  if (status === 'completed' || status === 'cancelled' || status === 'archived') return 100
+  if (!startAt || !endAt) return 0
+  const start = new Date(startAt).getTime()
+  const end = new Date(endAt).getTime()
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0
+  return Math.max(0, Math.min(100, Math.round(((Date.now() - start) / (end - start)) * 100)))
+}
+
+function statusNote(row: JobListRow): string {
+  const start = dayLabel(row.start_at)
+  switch (row.status) {
+    case 'in_progress':
+      return start === '—' ? 'In progress' : `In progress since ${start}`
+    case 'completed':
+      return row.completed_at ? `Closed ${dayLabel(row.completed_at)}` : 'Closed'
+    case 'cancelled':
+      return 'Cancelled'
+    case 'archived':
+      return 'Archived'
+    case 'unscheduled':
+      return 'Waiting on a schedule'
+    default:
+      return start === '—' ? 'Not scheduled' : `Starts ${start}`
   }
 }
 
-function flagsFor(row: JobListRow | JobDetailRow, job: Job): string[] {
+function displayReference(row: JobListRow): string {
+  return row.reference?.trim() || row.job_number?.trim() || row.id.slice(0, 8)
+}
+
+function liveFlags(job: Job): string[] {
   const flags: string[] = []
-  const materialPct = job.materialBudget > 0 ? ((job.knownMaterial ?? 0) / job.materialBudget) * 100 : 0
-  const labourPct = job.labourBudget > 0 ? ((job.knownLabour ?? 0) / job.labourBudget) * 100 : 0
-  const known = (job.knownMaterial ?? 0) + (job.knownLabour ?? 0)
-  if (materialPct >= 90) {
-    flags.push(
-      `Material budget ${Math.round(materialPct)}% spent${materialPct > 100 ? ' — over the estimate' : ''}`,
-    )
+  const unknown = job.proposed ?? 0
+  if (unknown > 0) flags.push(`${usd(unknown).replace('.00', '')} still in the queue`)
+  if (
+    job.materialBudget > 0 &&
+    percent(job.knownMaterial ?? 0, job.materialBudget) >= 90
+  ) {
+    flags.push('Material budget almost used')
   }
-  if (labourPct > job.schedulePct + 10) {
-    flags.push(`Labour at ${Math.round(labourPct)}% against ${job.schedulePct}% of the schedule`)
+  if (
+    job.labourBudget > 0 &&
+    percent(job.knownLabour ?? 0, job.labourBudget) > job.schedulePct + 10
+  ) {
+    flags.push('Labour is burning ahead of the schedule')
   }
-  if (known > job.estimate * 0.8 && job.schedulePct < 40 && job.schedulePct > 0) {
-    flags.push(`Job ${job.schedulePct}% complete but ${Math.round((known / job.estimate) * 100)}% of budget spent`)
+  if (job.estimate > 0 && (job.knownMaterial ?? 0) + (job.knownLabour ?? 0) > job.estimate * 0.9) {
+    flags.push('Known cost is close to the estimate')
   }
-  if ((job.proposed ?? 0) > 0) {
-    flags.push(`${usd(job.proposed ?? 0)} still in the queue`)
-  }
-  return flags.slice(0, 3)
+  return flags
 }
 
 export function toJob(row: JobListRow): Job {
-  const base = JOB_BY_ID[row.id] ?? JOB_BY_ID[row.job_number ?? '']
-  const status = statusOf(row.status)
-  const amounts = budgets(row)
-  const id = row.job_number ?? row.reference ?? row.id.slice(0, 8)
+  const budgetEstimate =
+    (Number(row.estimated_material_cents ?? 0) + Number(row.estimated_labour_cents ?? 0)) / 100
+  const estimate = Number(row.quoted_total_cents ?? 0) / 100 || budgetEstimate
+  const materialBudget = Number(row.estimated_material_cents ?? 0) / 100
+  const labourBudget = Number(row.estimated_labour_cents ?? 0) / 100
+  const knownMaterial = Number(row.known_material_cents ?? 0) / 100
+  const knownLabour = Number(row.known_labour_cents ?? 0) / 100
+  const proposed = Number(row.proposed_cents ?? 0) / 100
   const job: Job = {
-    id,
+    id: displayReference(row),
     uuid: row.id,
-    reference: row.reference ?? row.job_number ?? id,
-    name: row.display_name ?? row.title ?? row.label,
-    customer: row.customer ?? 'Unknown customer',
-    address: (row as JobDetailRow).address ?? addressOf([(row as JobDetailRow).line1, (row as JobDetailRow).city]),
-    status,
-    statusNote:
-      status === 'In progress'
-        ? row.start_at
-          ? `in progress since ${dayLabel(row.start_at)}`
-          : 'in progress'
-        : status === 'Scheduled'
-          ? row.start_at
-            ? `starts ${dayLabel(row.start_at)}`
-            : 'scheduled'
-          : row.completed_at
-            ? `closed ${dayLabel(row.completed_at)}`
-            : 'closed',
-    visitsNote: base?.visitsNote ?? (status === 'Closed' ? 'closed' : 'visits from Jobber'),
-    estimate: amounts.estimate,
-    materialBudget: amounts.materialBudget,
-    labourBudget: amounts.labourBudget,
-    knownMaterial: Number(row.known_material_cents ?? 0) / 100,
-    knownLabour: Number(row.known_labour_cents ?? 0) / 100,
-    proposed: Number(row.proposed_cents ?? 0) / 100,
-    schedulePct: amounts.schedulePct,
+    reference: displayReference(row),
+    name: row.label || row.title || 'Untitled job',
+    customer: row.customer ?? 'No customer on file',
+    address: row.address ?? addressOf([]),
+    status: jobStatus(row.status),
+    statusNote: statusNote(row),
+    visitsNote: row.source_provider === 'jobber' ? 'Visits come from Jobber' : 'Manual job',
+    estimate,
+    materialBudget,
+    labourBudget,
+    knownMaterial,
+    knownLabour,
+    proposed,
+    schedulePct: schedulePct(row),
     crewOnSite: [],
     asOf: timeLabel(new Date().toISOString()),
-    jobberId: row.job_number ? `Jobber #${row.job_number}` : 'Jobber',
+    jobberId:
+      row.source_provider === 'jobber'
+        ? `Jobber #${row.job_number ?? row.source_external_id}`
+        : 'Manual job',
+    sourceProvider: row.source_provider,
+    sourceExternalId: row.source_external_id,
+    syncedAt: row.synced_at,
     flags: [],
-    estimateLines: [],
     costs: [],
     timeline: [],
   }
-  job.flags = flagsFor(row, job)
+  job.flags = liveFlags(job)
   return job
 }
 
-function materialCosts(detail: JobDetailResponse): CostRow[] {
-  return detail.allocations.map((row) => ({
-    id: row.cost_record_id,
-    vendor: row.vendor_name_raw ?? row.description ?? 'Unknown vendor',
-    amount: Number(row.amount_cents) / 100,
-    dayLabel: dayLabel(row.incurred_on),
-    source: costSource(row.source),
-    category: 'material',
-    ...(row.source_external_id ? { ref: row.source_external_id } : {}),
-    ...(row.has_receipt ? { receipt: true } : {}),
-  }))
-}
-
-function labourCosts(detail: JobDetailResponse): CostRow[] {
-  const grouped = new Map<string, CostRow>()
-  for (const row of detail.timeEntries) {
-    const amount =
-      (Number(row.minutes) * Number(row.loaded_rate_cents ?? row.bill_rate_cents ?? 0)) / 60 / 100
-    const key = `${row.worker ?? 'crew'}-${row.work_date}`
-    const current = grouped.get(key)
-    if (current) {
-      current.amount += amount
-      continue
-    }
-    grouped.set(key, {
-      id: `labour-${key}`,
-      vendor: `Timesheets · ${row.worker ?? 'crew'}`,
-      amount,
-      dayLabel: dayLabel(row.work_date),
-      source: 'jobber',
-      category: 'labour',
-    })
+export function ledgerFor(job: Job): JobLedger {
+  const estimate = Number(job.estimate) || 0
+  const known = Number(job.knownMaterial ?? 0) + Number(job.knownLabour ?? 0)
+  const unknown = Number(job.proposed ?? 0)
+  const materialSpent = Number(job.knownMaterial ?? 0)
+  const labourSpent = Number(job.knownLabour ?? 0)
+  const materialBudget = Number(job.materialBudget ?? 0)
+  const labourBudget = Number(job.labourBudget ?? 0)
+  const materialPct = percent(materialSpent, materialBudget)
+  const labourPct = percent(labourSpent, labourBudget)
+  const variance = known - estimate
+  return {
+    estimate,
+    known,
+    unknown,
+    materialSpent,
+    materialBudget,
+    materialPct,
+    labourSpent,
+    labourBudget,
+    labourPct,
+    schedulePct: job.schedulePct,
+    variance,
+    variancePct: percent(variance, estimate),
+    projectedVariance: known + unknown - estimate,
+    burning: labourBudget > 0 && labourPct > job.schedulePct + 10,
+    costRows: job.costs,
   }
-  return [...grouped.values()]
 }
 
-function timelineFor(detail: JobDetailResponse): TimelineEvent[] {
+function timelineFor(detail: JobDetailResponse, job: Job): TimelineEvent[] {
   const events: TimelineEvent[] = []
-  for (const row of detail.allocations) {
+  for (const allocation of detail.allocations) {
+    const source = costSource(allocation.source)
     events.push({
-      id: `cost-${row.cost_record_id}`,
-      source: costSource(row.source) === 'qbo' ? 'qbo' : 'jobber',
-      label: `${row.status === 'matched' ? 'Purchase' : 'Cost'} ${usd(Number(row.amount_cents) / 100)} · ${
-        row.vendor_name_raw ?? 'Unknown vendor'
-      }`,
-      ...(row.source_external_id ? { detail: `${row.source_external_id} · ${row.status}` } : {}),
-      minutesAgo: minutesAgo(row.incurred_on),
+      id: `cost-${allocation.id}`,
+      source: source === 'both' ? 'qbo' : source,
+      label: allocation.vendor_name_raw
+        ? `${allocation.vendor_name_raw} · ${usd(Number(allocation.amount_cents) / 100).replace('.00', '')}`
+        : `Cost · ${usd(Number(allocation.amount_cents) / 100).replace('.00', '')}`,
+      detail: allocation.description ?? undefined,
+      minutesAgo: minutesAgo(allocation.incurred_on),
     })
   }
-  for (const row of detail.timeEntries) {
+  for (const entry of detail.timeEntries) {
     events.push({
-      id: `time-${row.id}`,
+      id: `time-${entry.id}`,
       source: 'jobber',
-      label: `Labour ${row.minutes} min${row.worker ? ` · ${row.worker}` : ''}`,
-      detail: dayLabel(row.work_date),
-      minutesAgo: minutesAgo(row.work_date),
+      label: `${entry.worker ?? 'Crew'} logged ${entry.minutes} min`,
+      detail: dayLabel(entry.work_date),
+      minutesAgo: minutesAgo(entry.work_date),
     })
   }
   for (const visit of detail.visits) {
+    const crew = visit.crew.map((row) => row.name).join(', ')
     events.push({
       id: `visit-${visit.id}`,
       source: 'jobber',
-      label: visit.end_at ? 'Visit closed' : 'Crew clocked in',
-      detail: visit.crew.map((member) => member.name).join(', ') || (visit.status ?? 'visit'),
+      label: visit.end_at ? 'Visit completed' : 'Visit scheduled',
+      detail: crew ? `${crew} · ${dayLabel(visit.start_at)}` : dayLabel(visit.start_at),
       minutesAgo: minutesAgo(visit.start_at),
     })
   }
-  return events.sort((a, b) => a.minutesAgo - b.minutesAgo).slice(0, 30)
-}
-
-function estimateLinesFor(detail: JobDetailResponse): EstimateLine[] {
-  return detail.estimateLines.map((line) => ({
-    id: line.id,
-    kind: line.line_type,
-    description: line.description ?? (line.line_type === 'labour' ? 'Labour' : line.line_type === 'material' ? 'Material' : 'Line item'),
-    quantity: line.quantity ? Number(line.quantity) : null,
-    unitCost: line.unit_cost_cents == null ? null : Number(line.unit_cost_cents) / 100,
-    total: Number(line.total_cents) / 100,
-  }))
+  if (events.length === 0) {
+    events.push({
+      id: `created-${job.uuid ?? job.id}`,
+      source: job.sourceProvider === 'jobber' ? 'jobber' : 'voice',
+      label: job.sourceProvider === 'jobber' ? 'Imported from Jobber' : 'Job created',
+      detail: job.customer,
+      minutesAgo: minutesAgo(job.syncedAt),
+    })
+  }
+  return events.sort((a, b) => a.minutesAgo - b.minutesAgo)
 }
 
 export function toJobDetail(detail: JobDetailResponse): Job {
   const job = toJob(detail.job)
+  const materialRows: CostRow[] = detail.allocations.map((allocation) => ({
+    id: allocation.id,
+    vendor: allocation.vendor_name_raw ?? 'Allocated cost',
+    amount: Number(allocation.amount_cents) / 100,
+    dayLabel: dayLabel(allocation.incurred_on),
+    source: costSource(allocation.source),
+    category: 'material',
+    ref: allocation.source_external_id ?? undefined,
+    receipt: allocation.has_receipt,
+    fromResolution: allocation.status === 'allocated',
+  }))
+  const labourRows: CostRow[] = detail.timeEntries.map((entry) => ({
+    id: entry.id,
+    vendor: entry.worker ?? 'Crew labour',
+    amount: round((Number(entry.minutes) * Number(entry.loaded_rate_cents ?? 0)) / 60) / 100,
+    dayLabel: dayLabel(entry.work_date),
+    source: 'jobber',
+    category: 'labour',
+  }))
+  const crewOnSite: CrewOnSite[] = detail.crewOnSite.map((crew) => ({
+    workerId: crew.workerId,
+    name: crew.name,
+    initials: initialsOf(crew.name),
+    minutes: Number(crew.minutes),
+    since: crew.since ? timeLabel(crew.since) : '',
+  }))
   return {
     ...job,
-    address: addressOf([detail.job.line1, detail.job.city, detail.job.region]),
-    visitsNote: detail.schedule.visitsNote || job.visitsNote,
-    schedulePct: detail.schedule.schedulePct ?? job.schedulePct,
-    crewOnSite: detail.crewOnSite.map((member) => ({
-      workerId: member.workerId,
-      minutes: member.minutes,
-      since: timeLabel(member.since),
-    })),
-    estimateLines: estimateLinesFor(detail),
-    costs: [...materialCosts(detail), ...labourCosts(detail)],
-    timeline: timelineFor(detail),
+    address: detail.job.address ?? addressOf([detail.job.line1, detail.job.city, detail.job.region]),
+    visitsNote: detail.schedule.visitsNote,
+    schedulePct: detail.schedule.schedulePct,
+    crewOnSite,
+    costs: [...materialRows, ...labourRows],
+    timeline: timelineFor(detail, job),
+    asOf: timeLabel(new Date().toISOString()),
   }
 }

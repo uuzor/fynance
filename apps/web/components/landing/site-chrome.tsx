@@ -50,11 +50,11 @@ export function SiteHeader() {
 
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           <ThemeToggle />
-          <Link href="/app/chats" className="btn-quiet hidden sm:inline-flex">
-            Open chats
+          <Link href="/login" className="btn-quiet hidden sm:inline-flex">
+            Sign in
           </Link>
-          <Link href="/app" className="btn-bone h-[42px] px-4 text-sm">
-            Open live demo
+          <Link href="/signup" className="btn-bone h-[42px] px-4 text-sm">
+            Get started
             <ArrowRight className="size-3.5" aria-hidden />
           </Link>
         </div>
@@ -74,7 +74,7 @@ const FOOTER_COLUMNS = [
     ],
   },
   {
-    title: 'The live demo',
+    title: 'The workbench',
     links: [
       { href: '/app', label: 'Workbench' },
       { href: '/app/chats', label: 'Chats' },

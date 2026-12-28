@@ -4,16 +4,12 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type { PoolClient } from 'pg';
 import { toE164 } from '../channels/phone.js';
 import { providerConfig } from '../connections/provider-config.js';
-import { DbService } from '../db/db.service.js';
+import { ConvexService } from '../db/convex.service.js';
 import {
   isOnboardingStep,
-  markOnboardingStepCompleted,
-  markOnboardingStepSkipped,
   ONBOARDING_STEPS,
-  recomputeOnboardingCompletion,
   type OnboardingStep,
   type StepStatus,
 } from './step-state.js';
@@ -50,49 +46,24 @@ export interface OnboardingState {
   completedAt: string | null;
 }
 
-interface StateRow {
-  id: string;
-  name: string;
-  employee_count: number | null;
-  company_status: StepStatus | null;
-  jobber_status: StepStatus | null;
-  quickbooks_status: StepStatus | null;
-  whatsapp_status: StepStatus | null;
-  whatsapp_number: string | null;
-  team_status: StepStatus | null;
-  completed_at: Date | null;
-}
-
-interface ConnectionRow {
-  id: string;
-  provider: 'jobber' | 'quickbooks';
-  display_name: string | null;
-  last_synced_at: Date | null;
-}
-
-function providerState(
-  configured: boolean,
-  connection: ConnectionRow | undefined,
-): OnboardingProviderState {
-  return {
-    configured,
-    connected: Boolean(connection),
-    connectionId: connection?.id ?? null,
-    displayName: connection?.display_name ?? null,
-    lastSyncedAt: connection?.last_synced_at?.toISOString() ?? null,
-  };
-}
-
-function isResolved(status: StepStatus): boolean {
-  return status === 'completed' || status === 'skipped';
-}
-
 @Injectable()
 export class OnboardingService {
-  constructor(private readonly db: DbService) {}
+  constructor(private readonly convex: ConvexService) {}
+
+  private config() {
+    const config = providerConfig();
+    return {
+      jobberConfigured: config.jobber,
+      quickbooksConfigured: config.quickbooks,
+      whatsappConfigured: config.whatsapp,
+    };
+  }
 
   async get(orgId: string): Promise<OnboardingState> {
-    return this.db.withOrg(orgId, (client) => this.loadState(client, orgId));
+    return await this.convex.query<OnboardingState>('onboarding:getState', {
+      orgId,
+      ...this.config(),
+    });
   }
 
   async saveCompany(orgId: string, body: unknown): Promise<OnboardingState> {
@@ -141,23 +112,13 @@ export class OnboardingService {
       }
     }
 
-    return this.db.withOrg(orgId, async (client) => {
-      await this.ensureRow(client, orgId);
-      if (companyName !== undefined) {
-        await client.query(
-          `update org set name = $2, updated_at = now() where id = $1`,
-          [orgId, companyName],
-        );
-      }
-      if (employeeCount !== undefined) {
-        await client.query(
-          `update org_onboarding set employee_count = $2 where org_id = $1`,
-          [orgId, employeeCount],
-        );
-      }
-      await markOnboardingStepCompleted(client, orgId, 'company');
-      return this.loadState(client, orgId);
-    });
+    const args: Record<string, unknown> = {
+      orgId,
+      ...this.config(),
+    };
+    if (companyName !== undefined) args.companyName = companyName;
+    if (employeeCount !== undefined) args.employeeCount = employeeCount;
+    return await this.convex.mutation<OnboardingState>('onboarding:saveCompany', args);
   }
 
   async skipStep(orgId: string, rawStep: unknown): Promise<OnboardingState> {
@@ -166,10 +127,10 @@ export class OnboardingService {
         `step must be one of ${ONBOARDING_STEPS.join(', ')}`,
       );
     }
-    return this.db.withOrg(orgId, async (client) => {
-      await this.ensureRow(client, orgId);
-      await markOnboardingStepSkipped(client, orgId, rawStep);
-      return this.loadState(client, orgId);
+    return await this.convex.mutation<OnboardingState>('onboarding:skipStep', {
+      orgId,
+      step: rawStep,
+      ...this.config(),
     });
   }
 
@@ -197,108 +158,18 @@ export class OnboardingService {
       }
     }
 
-    return this.db.withOrg(orgId, async (client) => {
-      await this.ensureRow(client, orgId);
-      await client.query(
-        `update org_onboarding
-            set whatsapp_status = 'completed',
-                whatsapp_number = coalesce($2, whatsapp_number)
-          where org_id = $1`,
-        [orgId, phoneNumber ?? null],
-      );
-      await recomputeOnboardingCompletion(client, orgId);
-      return this.loadState(client, orgId);
+    return await this.convex.mutation<OnboardingState>('onboarding:connectWhatsApp', {
+      orgId,
+      phoneNumber: phoneNumber ?? null,
+      ...this.config(),
     });
   }
 
   /** Skip whatever is left and enter the workbench. */
   async complete(orgId: string): Promise<OnboardingState> {
-    return this.db.withOrg(orgId, async (client) => {
-      await this.ensureRow(client, orgId);
-      for (const step of ONBOARDING_STEPS) {
-        await markOnboardingStepSkipped(client, orgId, step);
-      }
-      await recomputeOnboardingCompletion(client, orgId);
-      return this.loadState(client, orgId);
+    return await this.convex.mutation<OnboardingState>('onboarding:complete', {
+      orgId,
+      ...this.config(),
     });
-  }
-
-  private async ensureRow(client: PoolClient, orgId: string): Promise<void> {
-    await client.query(
-      `insert into org_onboarding (org_id) values ($1) on conflict (org_id) do nothing`,
-      [orgId],
-    );
-  }
-
-  private async loadState(client: PoolClient, orgId: string): Promise<OnboardingState> {
-    const onboarding = await client.query<StateRow>(
-      `select o.id, o.name, ob.employee_count, ob.company_status, ob.jobber_status,
-              ob.quickbooks_status, ob.whatsapp_status, ob.whatsapp_number,
-              ob.team_status, ob.completed_at
-         from org o
-         left join org_onboarding ob on ob.org_id = o.id
-        where o.id = $1`,
-      [orgId],
-    );
-    const row = onboarding.rows[0];
-    if (!row) throw new NotFoundException('organization not found');
-
-    const config = providerConfig();
-    const [connections, workers] = await Promise.all([
-      client.query<ConnectionRow>(
-        `select distinct on (provider) id, provider::text as provider, display_name, last_synced_at
-           from connection
-          where provider in ('jobber', 'quickbooks') and status = 'active'
-          order by provider, created_at`,
-      ),
-      client.query<{ count: number }>(
-        `select count(*)::int as count from worker where is_active`,
-      ),
-    ]);
-
-    const byProvider = new Map(connections.rows.map((item) => [item.provider, item]));
-    const jobber = byProvider.get('jobber');
-    const quickbooks = byProvider.get('quickbooks');
-    const workerCount = Number(workers.rows[0]?.count ?? 0);
-
-    // An org without an onboarding row predates the checklist and is complete.
-    const hasChecklist = row.company_status !== null;
-    const stored = (status: StepStatus | null): StepStatus => status ?? 'pending';
-    const steps: Record<OnboardingStep, StepStatus> = hasChecklist
-      ? {
-          company: stored(row.company_status),
-          jobber: jobber ? 'completed' : stored(row.jobber_status),
-          quickbooks: quickbooks ? 'completed' : stored(row.quickbooks_status),
-          whatsapp: stored(row.whatsapp_status),
-          team: workerCount > 0 ? 'completed' : stored(row.team_status),
-        }
-      : {
-          company: 'completed',
-          jobber: 'completed',
-          quickbooks: 'completed',
-          whatsapp: 'completed',
-          team: 'completed',
-        };
-
-    const allResolved = ONBOARDING_STEPS.every((step) => isResolved(steps[step]));
-    const completedAt = row.completed_at?.toISOString() ?? null;
-
-    return {
-      orgId: row.id,
-      companyName: row.name,
-      employeeCount: row.employee_count,
-      steps,
-      providers: {
-        jobber: providerState(config.jobber, jobber),
-        quickbooks: providerState(config.quickbooks, quickbooks),
-        whatsapp: {
-          configured: config.whatsapp,
-          phoneNumber: row.whatsapp_number,
-        },
-      },
-      workerCount,
-      completed: completedAt !== null || allResolved,
-      completedAt,
-    };
   }
 }

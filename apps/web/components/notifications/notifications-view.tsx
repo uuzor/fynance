@@ -3,9 +3,9 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import { ArrowUpRight, ChevronDown, Clock } from 'lucide-react'
-import type { JobNotification } from '@/lib/data'
-import { useReadData } from '@/lib/read-data'
+import { JOB_BY_ID, NOTIFICATIONS, type JobNotification } from '@/lib/data'
 import { cn } from '@/lib/utils'
+import { Eyebrow } from '../atoms'
 import { PageHeader, SectionTitle } from '../page-header'
 import { useQueue } from '../queue-store'
 
@@ -14,15 +14,13 @@ const KIND_TONE: Record<JobNotification['kind'], string> = {
   no_capture: 'text-snow',
   receipt: 'text-arc',
   extra: 'text-chalk',
-  duplicate: 'text-arc',
 }
 
 export function NotificationsView() {
   const { state, snoozeNotification, pushToast } = useQueue()
-  const { notifications, findJob } = useReadData()
   const [openEvidence, setOpenEvidence] = useState<string | null>(null)
-  const open = notifications.filter((n) => !state.snoozed.includes(n.id))
-  const snoozed = notifications.filter((n) => state.snoozed.includes(n.id))
+  const open = NOTIFICATIONS.filter((n) => !state.snoozed.includes(n.id))
+  const snoozed = NOTIFICATIONS.filter((n) => state.snoozed.includes(n.id))
 
   const snooze = (n: JobNotification) => {
     snoozeNotification(n.id)
@@ -33,7 +31,7 @@ export function NotificationsView() {
     <div className="mx-auto max-w-[1180px] pb-16">
       <PageHeader
         eyebrow="Exceptions"
-        info="Five exception types only. Each carries a snooze or a fix — never a read-more. Quiet hours are 7pm–7am, with one reminder a day per worker."
+        info="Four exception types only. Each carries a snooze or a fix — never a read-more. Quiet hours are 7pm–7am, with one reminder a day per worker."
         right={<span className="text-2xs text-steel">Quiet hours 7pm–7am</span>}
       />
 
@@ -48,7 +46,7 @@ export function NotificationsView() {
         {/* Two up on wide screens: whole queue visible without scrolling the page */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {open.map((n) => {
-            const job = findJob(n.jobId)
+            const job = JOB_BY_ID[n.jobId]
             const evidenceOpen = openEvidence === n.id
             const evidenceId = `evidence-${n.id}`
             return (
@@ -72,7 +70,7 @@ export function NotificationsView() {
                     href={`/app/jobs/${n.jobId}`}
                     className="focus-ring num inline-flex items-center gap-1 rounded-[6px] text-xs text-arc hover:underline"
                   >
-                    {job?.reference || n.jobId} · {job?.name}
+                    {n.jobId} · {job?.name}
                     <ArrowUpRight className="size-3" aria-hidden />
                   </Link>
                   <span className="num ml-auto inline-flex items-center gap-1 text-2xs text-steel">
