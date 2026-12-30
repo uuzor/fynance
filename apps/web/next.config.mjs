@@ -1,3 +1,5 @@
+const apiTarget = process.env.API_PROXY_TARGET ?? 'http://localhost:3001'
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   allowedDevOrigins: ['work-1-dlxhicxjkadqhaym.prod-runtime.all-hands.dev'],
@@ -5,7 +7,7 @@ const nextConfig = {
     unoptimized: true,
   },
   async rewrites() {
-    return [{ source: '/api/:path*', destination: 'http://localhost:3001/api/:path*' }]
+    return [{ source: '/api/:path*', destination: `${apiTarget}/api/:path*` }]
   },
   async redirects() {
     return [

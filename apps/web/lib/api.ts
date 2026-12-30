@@ -1,7 +1,7 @@
-const API_URL =
+export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ??
   (typeof window === "undefined"
-    ? "http://localhost:3001"
+    ? (process.env.API_PROXY_TARGET ?? "http://localhost:3001")
     : window.location.origin);
 
 export class ApiError extends Error {

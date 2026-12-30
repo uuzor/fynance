@@ -1,11 +1,5 @@
 import type { Thread, ThreadMessage } from "@/lib/data";
-import type { ApiThread, ApiThreadCost, ApiThreadMessage } from "@/lib/api";
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ??
-  (typeof window === "undefined"
-    ? "http://localhost:3001"
-    : window.location.origin);
+import { API_URL, type ApiThread, type ApiThreadCost, type ApiThreadMessage } from "@/lib/api";
 
 function timeLabel(at: string): string {
   const date = new Date(at);

@@ -17,6 +17,7 @@ Dependencies are managed with npm workspaces from the repository root.
 | `idea.md` | Product spec: job cost capture and reconciliation |
 | `docs/integrations.md` | Provider API research: Jobber, QuickBooks Online, Housecall Pro, ServiceTitan |
 | `docs/architecture.md` | Database and backend model, flows, decisions |
+| `docs/deployment.md` | Vercel + Render + Convex production setup |
 | `task.md` | Frontend integration plan and phase status |
 | `db/schema.sql` | Canonical PostgreSQL schema |
 | `db/tests/` | Schema invariants and tenant isolation checks |
@@ -64,7 +65,7 @@ cp apps/api/.env.example apps/api/.env
 ```
 
 - `apps/api`: `PORT` (default `3001`), `CORS_ORIGIN` (comma-separated origins, default `http://localhost:3000`), `DATABASE_URL`, and the `TWILIO_*` / `WHATSAPP_*` settings for receipt capture. See `apps/api/.env.example`.
-- `apps/web`: `NEXT_PUBLIC_API_URL` (default `http://localhost:3001`) and `NEXT_PUBLIC_DATA_SOURCE=mock|api`. API mode uses the HttpOnly session cookie from `/login`, `/signup` and onboarding; `NEXT_PUBLIC_ORG_ID` is no longer sent by the browser.
+- `apps/web`: `API_PROXY_TARGET` is the server-side `/api` rewrite target (default `http://localhost:3001`). `NEXT_PUBLIC_API_URL` is optional and only needed when the browser calls a separate API origin directly. Sessions use the HttpOnly `fynance_session` cookie; `NEXT_PUBLIC_ORG_ID` is no longer sent by the browser.
 
 The API serves every route under the `/api` prefix and enables CORS for `CORS_ORIGIN`
 with credentials so the browser session cookie is sent.
