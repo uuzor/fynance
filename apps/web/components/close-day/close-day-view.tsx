@@ -1,17 +1,21 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, TriangleAlert } from 'lucide-react'
 import { usd } from '@/lib/data'
 import {
+  closePeriod,
   createChangeOrder,
   createWriteBackBatch,
+  getClosePeriod,
   nudgeCostRecord,
   recallWriteBackBatch,
+  reopenClosePeriod,
   waiveReceipt,
   writeOffCostRecord,
   writeOffTimeEntry,
+  type ApiClosePeriod,
   type ApiReviewItem,
   type ApiTodayReceiptChase,
   type ApiWriteBackBatchSummary,
@@ -102,6 +106,21 @@ export function CloseDayView() {
   const { pushToast } = useQueue()
   const [sentBatch, setSentBatch] = useState<ApiWriteBackBatchSummary | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [closeRecord, setCloseRecord] = useState<ApiClosePeriod | null>(null)
+  const periodKey = data?.asOf ? data.asOf.slice(0, 10) : ''
+
+  useEffect(() => {
+    if (!periodKey) return
+    let active = true
+    getClosePeriod('day', periodKey)
+      .then((record) => {
+        if (active) setCloseRecord(record)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [periodKey])
 
   if (!data) {
     return <p className="text-sm text-fog">{error ?? (loading ? 'Loading close day…' : 'Close day is not loaded.')}</p>
@@ -310,6 +329,49 @@ export function CloseDayView() {
     }
   }
 
+  const handleClosePeriod = async () => {
+    if (!periodKey) return
+    setBusy('close-period')
+    try {
+      const record = await closePeriod({
+        periodType: 'day',
+        periodKey,
+        totals: {
+          openCount: data.review.count,
+          atRiskCents: data.review.totalCents,
+          receiptChase: data.receiptChase.length,
+          changeOrders: draftedCount,
+          batchEntries: batchCount,
+          batchTotalCents: batchSummary?.totalCents ?? data.eligible.totalCents,
+        },
+        batchId: batchSummary?.batchId ?? null,
+        changeOrderIds: data.changeOrders
+          .filter((row) => ['draft', 'sent', 'approved'].includes(row.status))
+          .map((row) => row.id),
+      })
+      setCloseRecord(record)
+      pushToast('Close day recorded. The decisions are saved.', true)
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not record close day.')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleReopenPeriod = async () => {
+    if (!periodKey) return
+    setBusy('reopen-period')
+    try {
+      const record = await reopenClosePeriod('day', periodKey, 'Reopened from close day')
+      setCloseRecord(record)
+      pushToast('Day reopened. Make the correction, then record the close again.')
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not reopen the day.')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const writtenOff = data.writtenOffToday
 
   return (
@@ -353,13 +415,41 @@ export function CloseDayView() {
         {allDone ? (
           <div className="surface flex flex-wrap items-center justify-between gap-3 rounded-[14px] px-3.5 py-3">
             <div>
-              <p className="text-base text-snow">Day closed at {timeLabel(data.asOf)}.</p>
+              <p className="text-base text-snow">
+                Day closed at {timeLabel(closeRecord?.status === 'closed' ? closeRecord.closed_at : data.asOf)}.
+              </p>
               <p className="mt-1 text-sm text-fog">
                 0 unmatched · {batchCount} entries approved · {draftedCount} change order
                 {draftedCount === 1 ? '' : 's'} drafted.
               </p>
+              {closeRecord?.status === 'closed' ? (
+                <p className="num mt-1 text-2xs text-mint">
+                  Close recorded{closeRecord.closed_by ? ' by the office' : ''}.
+                </p>
+              ) : null}
             </div>
-            <DoneChip label="Activation" />
+            {closeRecord?.status === 'closed' ? (
+              <div className="flex items-center gap-2">
+                <DoneChip label="Recorded" />
+                <button
+                  type="button"
+                  className="btn-quiet h-[34px] px-2.5 text-2xs text-fog"
+                  disabled={busy === 'reopen-period'}
+                  onClick={() => void handleReopenPeriod()}
+                >
+                  Reopen
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn-bone h-[38px] px-3.5 text-xs"
+                disabled={busy === 'close-period'}
+                onClick={() => void handleClosePeriod()}
+              >
+                Record close
+              </button>
+            )}
           </div>
         ) : null}
 

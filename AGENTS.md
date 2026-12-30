@@ -12,7 +12,7 @@ Monorepo notes for coding agents.
 
 - Install dependencies from the repository root, scoped to a workspace: `npm install <pkg> --workspace web`.
 - The API mounts everything under the `/api` prefix (`setGlobalPrefix('api')`) and reads `PORT` (default 3001) and `CORS_ORIGIN` through `@nestjs/config`.
-- `apps/web` serves the `jobos-ux-spec` UI. Login, signup, onboarding, settings, jobs, chats, workers, Today and the workbench persist through `lib/api.ts` and the feature stores; the owner screens still read mock data from `lib/data.ts`.
+- `apps/web` serves the `jobos-ux-spec` UI. Login, signup, onboarding, settings, jobs, chats, workers, Today, the workbench, owner view and notifications persist through `lib/api.ts` and the feature stores. `lib/data.ts` is types, formatting helpers and static UI metadata only.
 - Add shadcn/ui components from `apps/web`: `npx shadcn@latest add <component>`.
 
 ## Docs and database
@@ -45,6 +45,12 @@ Monorepo notes for coding agents.
 - `components/jobs/job-dossier.tsx` reads draft/sent change orders from `GET /api/today/floor` for the **Extra to bill** block. Chat links come from the parsed cost record's job id; never hard-code a demo thread or job id.
 - `components/onboarding/invite-step.tsx` suggests workers from `GET /api/workers`; the API invite path still lives in `auth-provider.tsx`.
 
+## Landing page
+
+- The landing page is static marketing copy plus screenshots, except the walkthrough form at `#walkthrough`. `components/landing/landing-lead-form.tsx` posts to `POST /api/leads`; it reads UTM/referrer data from the browser at submit time, so do not wrap it in a Suspense boundary for search params.
+- `convex/leads.ts` owns `landing_lead` and `landing_lead_event`. A repeat email updates the existing lead and appends a `resubmitted` event. Leads are not tenant rows: keep them out of `org_id` scopes until conversion, and use `converted_org_id` for the link.
+- `POST /api/leads` is public and uses the lead rate-limit bucket (`RATE_LIMIT_LEAD_MAX`, `RATE_LIMIT_LEAD_WINDOW_SECONDS`). Keep it out of the auth bucket and keep validation in `LeadsService`.
+
 ## Today
 
 - `/app/today` has three tabs: `floor`, `close-day`, `close-month`. `components/today/today-store.tsx` loads `GET /api/today/floor` once and exposes `refresh()`; the tabs are presentational.
@@ -66,6 +72,7 @@ Monorepo notes for coding agents.
 - `webhooks` verifies `X-Jobber-Hmac-SHA256` over the raw body, writes `webhook_event`, then syncs out of band. Keep the response path free of database work beyond the inbox insert.
 - Product routes use `OrgGuard`, which resolves the opaque session cookie or bearer token and pins the active org. Never trust an org id from the caller; row level security is what protects the data.
 - `bigint` is parsed as a number globally in `db.service.ts`, because every int8 here is cents or minutes.
+- `leads` owns the public landing form intake. It normalises the phone in `LeadsService`, writes through `leads:submit`, and never returns the stored row to the browser.
 - `alerts` owns the five MVP rules. `AlertsService.evaluate` upserts on stable dedupe keys (`unmatched:cost:<id>`, `receipt:cost:<id>`, `margin:job:<id>`, `extra:job:<id>`, `duplicate:link:<primary>:<duplicate>`), resolves rules that stop matching, and reads thresholds from `org_settings`. `notification_kinds[type] = false` mutes that rule.
 - `matching` owns `CostIngestService`, the one entry point for duplicate detection plus scoring. Sync calls `sweep()` after expenses; channel capture and cost corrections call `process()`.
 - There is no Mastra or agent runtime here. Pipelines are plain Nest services: verify, persist, normalise, duplicate, match, alert. Keep model calls behind `ReceiptExtractor` and keep money/matching deterministic.
@@ -114,7 +121,17 @@ Monorepo notes for coding agents.
 - Twilio signs the URL it called, so set `TWILIO_PUBLIC_URL` behind a proxy.
 - Inbound media is stored before extraction. `insertMessageAttachment` keeps audio with no cost record, and `attachStoredMedia` points the message at the stored attachment so the office can play it.
 - `RECEIPT_EXTRACTOR` is bound to `NoopReceiptExtractor`, which returns null so the worker is asked for the total. Replace the binding, not the call sites.
+- `STOP`/`START` replies call `workerInvites:respond`; use the resolved worker id so opt-out works after the original invite is no longer pending.
+
+## Launch settings
+
+- `apps/api/src/platform` holds team invites, auth accept-invite, billing usage, privacy, exports, notification deliveries, close periods and the platform lead admin API.
+- `PLATFORM_ADMIN_TOKEN` gates `/api/admin/leads`. An empty token makes the admin API return 503; the token is not a user account and is not stored in Convex.
+- Team invites store only a SHA-256 token hash. The API returns the single-use `/accept-invite?token=` link once.
+- Close day/month write a `close_period` row through `/api/close-periods`; do not derive closed state only in the UI.
+- `write_back_batch` and `write_back_batch_item` are the durable batch record. `writeback:latestBatch` and `writeback:batchData` read them first and keep the old outbox path as a fallback.
+- Run `npx convex dev --once` after schema or Convex module changes; it validates against existing dev documents before regenerating `convex/_generated`.
 
 ## Verification
 
-- `npm run build` builds both apps; `npm run lint` and `npm test` cover style and API tests. The full API suite is `npx vitest run --config apps/api/vitest.config.ts`; it is green (256 tests). Web type checks and lint run with `npx tsc --noEmit -p apps/web/tsconfig.json` and `npm run lint --workspace web`.
+- `npm run build` builds both apps; `npm run lint` and `npm test` cover style and API tests. The full API suite is `npx vitest run --config apps/api/vitest.config.ts`; it is green (267 tests). Web type checks and lint run with `npx tsc --noEmit -p apps/web/tsconfig.json` and `npm run lint --workspace web`.

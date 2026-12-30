@@ -21,6 +21,7 @@ import {
 import { useAuth } from '@/components/auth/auth-provider'
 import { PageHeader, SectionTitle } from '@/components/page-header'
 import { usd } from '@/lib/data'
+import { TeamInvites } from './team-invites'
 import { cn } from '@/lib/utils'
 
 type Draft = Pick<
@@ -375,6 +376,8 @@ export function SettingsView() {
                 </select>
               </SettingField>
             </section>
+
+            <TeamInvites />
 
             <section className="surface rounded-[16px] p-4 sm:p-5">
               <SectionTitle info="Change orders turn an unbilled extra into a draft the office can review. Auto draft creates the draft as soon as an unbilled extra is detected. Manual keeps it as an alert until someone drafts it. Off hides the change-order action for this org.">

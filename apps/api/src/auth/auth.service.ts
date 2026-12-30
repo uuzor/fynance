@@ -172,6 +172,15 @@ export class AuthService {
       lastSeenAt: lastSeenAt.toISOString(),
     });
 
+    const verifyToken = newSessionToken();
+    await this.convex
+      .mutation('authTokens:issueEmailVerification', {
+        userId: created.owner.id,
+        tokenHash: hashToken(verifyToken),
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      })
+      .catch(() => undefined);
+
     const activeOrg: AuthOrg = {
       id: created.org.id,
       name: created.org.name,
@@ -206,7 +215,10 @@ export class AuthService {
       password,
       user?.password_hash ?? DUMMY_PASSWORD_HASH,
     );
-    if (!user || !passwordOk) return null;
+    if (!user || !passwordOk) {
+      this.recordEvent('login_failed', { email, ip: meta.ip, userAgent: meta.userAgent });
+      return null;
+    }
 
     const orgs = await this.convex.query<AuthOrg[]>('auth:listUserOrgs', {
       userId: user.id,
@@ -230,6 +242,13 @@ export class AuthService {
       lastSeenAt: lastSeenAt.toISOString(),
     });
 
+    this.recordEvent('login_succeeded', {
+      orgId: activeOrg.id,
+      userId: user.id,
+      email: user.email,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+    });
     return {
       token,
       session: {
@@ -299,6 +318,11 @@ export class AuthService {
       orgId: session.activeOrg.id,
       sessionId: session.sessionId,
     });
+    this.recordEvent('logout', {
+      orgId: session.activeOrg.id,
+      userId: session.user.id,
+      email: session.user.email,
+    });
   }
 
   async switchOrg(
@@ -356,6 +380,66 @@ export class AuthService {
         lastSeenAt: now.toISOString(),
       },
     };
+  }
+
+  private recordEvent(
+    type: string,
+    meta: { orgId?: string | null; userId?: string | null; email?: string | null; ip?: string | null; userAgent?: string | null; detail?: unknown } = {},
+  ): void {
+    void this.convex
+      .mutation('authTokens:recordEvent', {
+        orgId: meta.orgId ?? null,
+        userId: meta.userId ?? null,
+        emailLower: meta.email ? meta.email.trim().toLowerCase() : null,
+        type,
+        ip: meta.ip ?? null,
+        userAgent: meta.userAgent ?? null,
+        detail: meta.detail,
+      })
+      .catch(() => undefined);
+  }
+
+  async requestPasswordReset(
+    emailInput: unknown,
+    meta: { userAgent?: string | null; ip?: string | null } = {},
+  ): Promise<void> {
+    const email = normalisedEmail(emailInput);
+    const token = newSessionToken();
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    await this.convex.mutation('authTokens:issuePasswordReset', {
+      email,
+      tokenHash: hashToken(token),
+      expiresAt,
+    });
+    this.recordEvent('password_reset_requested', {
+      email,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+    });
+  }
+
+  async resetPassword(tokenInput: unknown, passwordInput: unknown): Promise<void> {
+    if (typeof tokenInput !== 'string' || !tokenInput.trim()) {
+      throw new BadRequestException('token is required');
+    }
+    const password = validPassword(passwordInput);
+    await this.convex.mutation('authTokens:consume', {
+      tokenHash: hashToken(tokenInput.trim()),
+      type: 'password_reset',
+      passwordHash: hashPassword(password),
+      now: new Date().toISOString(),
+    });
+  }
+
+  async verifyEmail(tokenInput: unknown): Promise<void> {
+    if (typeof tokenInput !== 'string' || !tokenInput.trim()) {
+      throw new BadRequestException('token is required');
+    }
+    await this.convex.mutation('authTokens:consume', {
+      tokenHash: hashToken(tokenInput.trim()),
+      type: 'email_verify',
+      now: new Date().toISOString(),
+    });
   }
 
   toPublic(session: AuthenticatedSession | AuthSessionInfo) {

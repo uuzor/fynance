@@ -38,15 +38,27 @@ export class RateLimitMiddleware implements NestMiddleware {
     }
     const isCredentialAttempt =
       request.method === 'POST' &&
-      (path === '/api/auth/login' || path === '/api/auth/signup');
+      [
+        '/api/auth/login',
+        '/api/auth/signup',
+        '/api/auth/forgot-password',
+        '/api/auth/reset-password',
+        '/api/auth/verify-email',
+        '/api/auth/accept-invite',
+      ].includes(path);
+    const isLeadSubmission = request.method === 'POST' && path === '/api/leads';
     const isMetrics = request.method === 'GET' && path === '/api/metrics';
     if (isMetrics) {
       next();
       return;
     }
-    // Credential attempts are always capped per IP, even when a stale cookie exists.
-    const key = clientKey(request, !isCredentialAttempt);
-    const decision = isCredentialAttempt ? this.limits.login(key) : this.limits.api(key);
+    // Public credential and lead attempts are capped per IP, even with a stale cookie.
+    const key = clientKey(request, !(isCredentialAttempt || isLeadSubmission));
+    const decision = isCredentialAttempt
+      ? this.limits.login(key)
+      : isLeadSubmission
+        ? this.limits.lead(key)
+        : this.limits.api(key);
     response.setHeader('X-RateLimit-Remaining', String(decision.remaining));
     if (!decision.allowed) {
       response.setHeader('Retry-After', String(decision.retryAfterSeconds));

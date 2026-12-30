@@ -114,6 +114,12 @@ export function LoginScreen() {
         </button>
       </form>
 
+      <p className="mt-4 text-sm text-fog">
+        <Link href="/forgot-password" className="focus-ring rounded-[4px] text-arc underline-offset-4 hover:underline">
+          Forgot your password?
+        </Link>
+      </p>
+
       <p className="mt-5 text-sm text-fog">
         New to JobOS?{' '}
         <Link href="/signup" className="focus-ring rounded-[4px] text-arc underline-offset-4 hover:underline">

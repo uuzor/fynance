@@ -11,6 +11,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { ConvexService } from '../db/convex.service.js';
+import { requestActorId } from '../tenancy/actor.js';
 import { OrgGuard, OrgId } from '../tenancy/org-context.js';
 import {
   MonthExportService,
@@ -30,6 +32,7 @@ export class WritebackController {
   constructor(
     private readonly writeback: WritebackService,
     private readonly monthExport: MonthExportService,
+    private readonly convex: ConvexService,
   ) {}
 
   @Get('write-back')
@@ -124,6 +127,26 @@ export class WritebackController {
       throw new BadRequestException('format must be json or csv');
     }
     const data = await this.monthExport.build(orgId, month);
+    try {
+      const job = await this.convex.mutation<{ id: string }>('exports:create', {
+        orgId,
+        type: 'month',
+        format: mode,
+        period: data.month,
+        params: { month: data.month },
+        requestedBy: requestActorId(orgId),
+      });
+      await this.convex.mutation('exports:complete', {
+        orgId,
+        id: job.id,
+        status: 'succeeded',
+        rowCount: data.summary.costRecords,
+        fileRef: null,
+        error: null,
+      });
+    } catch {
+      // Export history is best-effort and must not block the download.
+    }
     if (mode === 'json') return data;
     response.setHeader('content-type', 'text/csv; charset=utf-8');
     response.setHeader(

@@ -66,7 +66,7 @@ export interface Account {
   name: string;
   email: string;
   createdAt: string;
-  role?: "owner" | "office" | "technician";
+  role?: "owner" | "office" | "bookkeeper" | "technician";
 }
 
 export interface ProviderMeta {

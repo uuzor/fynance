@@ -105,6 +105,7 @@ export function FaqSection() {
 }
 
 const CLOSING_LINKS = [
+  { href: '#walkthrough', label: 'Request a walkthrough' },
   { href: '/app/chats', label: 'Chats' },
   { href: '/app/jobs', label: 'Jobs' },
   { href: '/app/today', label: 'Today' },

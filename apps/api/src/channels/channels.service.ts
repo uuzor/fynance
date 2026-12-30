@@ -238,6 +238,40 @@ export class ChannelsService {
       return;
     }
 
+    const consent = message.body.trim().toUpperCase();
+    if (['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL'].includes(consent)) {
+      await this.convex.mutation('workerInvites:respond', {
+        orgId: worker.orgId,
+        phone,
+        response: 'opted_out',
+        messageId: message.externalId,
+        workerId: worker.workerId,
+      });
+      await this.send(
+        channel,
+        phone,
+        'You are opted out of JobOS messages. Reply START to opt back in.',
+      );
+      await this.markMessage(worker.orgId, message, 'processed');
+      return;
+    }
+    if (['START', 'YES', 'UNSTOP'].includes(consent)) {
+      await this.convex.mutation('workerInvites:respond', {
+        orgId: worker.orgId,
+        phone,
+        response: 'opted_in',
+        messageId: message.externalId,
+        workerId: worker.workerId,
+      });
+      await this.send(
+        channel,
+        phone,
+        'You are opted in. Send a receipt photo or type a job cost any time.',
+      );
+      await this.markMessage(worker.orgId, message, 'processed');
+      return;
+    }
+
     let result: RouteResult;
     try {
       result = await this.route(worker, message, phone);

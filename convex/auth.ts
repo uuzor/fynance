@@ -93,6 +93,7 @@ export const signup = mutation({
       email_lower: emailLower,
       name: args.name,
       password_hash: args.passwordHash,
+      email_verified_at: null,
       created_at: now,
     });
     await ctx.db.insert('membership', {

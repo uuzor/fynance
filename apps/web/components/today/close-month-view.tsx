@@ -4,8 +4,12 @@ import { useEffect, useState } from 'react'
 import { Check } from 'lucide-react'
 import { usd } from '@/lib/data'
 import {
+  closePeriod,
   downloadMonthExport,
+  getClosePeriod,
   getMonthExport,
+  reopenClosePeriod,
+  type ApiClosePeriod,
   type ApiMonthExport,
 } from '@/lib/api'
 import { SectionTitle } from '@/components/page-header'
@@ -29,6 +33,8 @@ export function CloseMonthView({ onOpenTab }: { onOpenTab?: (tab: TodayTab) => v
   const [month, setMonth] = useState<ApiMonthExport | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [downloading, setDownloading] = useState(false)
+  const [closeRecord, setCloseRecord] = useState<ApiClosePeriod | null>(null)
+  const [closing, setClosing] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -43,6 +49,45 @@ export function CloseMonthView({ onOpenTab }: { onOpenTab?: (tab: TodayTab) => v
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    if (!month?.month) return
+    let active = true
+    getClosePeriod('month', month.month)
+      .then((record) => {
+        if (active) setCloseRecord(record)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [month?.month])
+
+  const recordClose = async () => {
+    if (!month || closing) return
+    setClosing(true)
+    try {
+      if (closeRecord?.status === 'closed') {
+        setCloseRecord(await reopenClosePeriod('month', month.month, 'Reopened from close month'))
+        pushToast('Month reopened. Make the correction, then record the close again.')
+      } else {
+        setCloseRecord(
+          await closePeriod({
+            periodType: 'month',
+            periodKey: month.month,
+            totals: month.summary,
+            jobIds: month.closedJobs.map((job) => job.id),
+            batchId: month.batches[0]?.batchId ?? null,
+          }),
+        )
+        pushToast('Close month recorded. The bookkeeper snapshot is saved.', true)
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not record close month.')
+    } finally {
+      setClosing(false)
+    }
+  }
 
   const unallocated =
     month?.costs.filter((cost) => !cost.jobId && cost.status !== 'ignored').length ?? 0
@@ -127,8 +172,17 @@ export function CloseMonthView({ onOpenTab }: { onOpenTab?: (tab: TodayTab) => v
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <p className="num text-2xs text-steel">
           {month ? `${done} of ${checklist.length} done · bookkeeper export and one QuickBooks batch` : error ?? 'Loading month…'}
+          {closeRecord?.status === 'closed' ? ` · close recorded ${new Date(closeRecord.closed_at).toLocaleDateString()}` : ''}
         </p>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void recordClose()}
+            disabled={!month || closing}
+            className={closeRecord?.status === 'closed' ? 'btn-ghost h-[38px] px-3.5 text-2xs' : 'btn-bone h-[38px] px-3.5 text-2xs'}
+          >
+            {closeRecord?.status === 'closed' ? 'Reopen month' : 'Record close'}
+          </button>
           <button
             type="button"
             onClick={() => void download()}

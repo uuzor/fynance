@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
 import { HeroStage } from './hero-stage'
 import { ClosingSection, FaqSection, TradesSection } from './landing-closing'
+import { LeadSection } from './landing-lead-section'
 import {
   CloseSection,
   FieldSection,
@@ -83,6 +84,7 @@ export function LandingPage() {
         <OwnerSection />
         <TradesSection />
         <FaqSection />
+        <LeadSection />
         <ClosingSection />
       </main>
 

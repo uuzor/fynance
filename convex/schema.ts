@@ -24,6 +24,7 @@ const appUser = defineTable({
   email_lower: v.string(),
   name: v.string(),
   password_hash: v.string(),
+  email_verified_at: v.optional(nullableIso),
   created_at: iso,
 })
   .index('by_uuid', ['id'])
@@ -705,6 +706,379 @@ const jobCostSummary = defineTable({
   .index('by_job', ['job_id'])
   .index('by_org', ['org_id']);
 
+const membershipInvite = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  email: v.string(),
+  email_lower: v.string(),
+  role: v.string(),
+  token_hash: v.string(),
+  status: v.string(),
+  invited_by: nullableString,
+  expires_at: iso,
+  accepted_at: nullableIso,
+  accepted_user_id: nullableString,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_org_status', ['org_id', 'status'])
+  .index('by_org_email', ['org_id', 'email_lower'])
+  .index('by_token_hash', ['token_hash']);
+
+const authToken = defineTable({
+  id: v.string(),
+  user_id: nullableString,
+  email_lower: v.string(),
+  type: v.string(),
+  token_hash: v.string(),
+  expires_at: iso,
+  used_at: nullableIso,
+  created_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_token_hash', ['token_hash'])
+  .index('by_user_type', ['user_id', 'type'])
+  .index('by_email_type', ['email_lower', 'type'])
+  .index('by_expiry', ['expires_at']);
+
+const authEvent = defineTable({
+  id: v.string(),
+  org_id: nullableString,
+  user_id: nullableString,
+  email_lower: nullableString,
+  type: v.string(),
+  ip: nullableString,
+  user_agent: nullableString,
+  detail: any,
+  created_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_user', ['user_id'])
+  .index('by_email', ['email_lower'])
+  .index('by_created_at', ['created_at']);
+
+const workerInvite = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  worker_id: v.string(),
+  channel: v.string(),
+  phone_e164: v.string(),
+  status: v.string(),
+  delivery: v.string(),
+  body: v.string(),
+  provider_message_id: nullableString,
+  attempts: v.number(),
+  last_error: nullableString,
+  sent_at: nullableIso,
+  responded_at: nullableIso,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_worker', ['worker_id'])
+  .index('by_org_status', ['org_id', 'status'])
+  .index('by_phone', ['phone_e164']);
+
+const notificationDelivery = defineTable({
+  id: v.string(),
+  org_id: nullableString,
+  kind: v.string(),
+  channel: v.string(),
+  recipient: v.string(),
+  subject: v.string(),
+  body: v.string(),
+  status: v.string(),
+  provider: nullableString,
+  provider_message_id: nullableString,
+  attempts: v.number(),
+  last_error: nullableString,
+  scheduled_for: nullableIso,
+  sent_at: nullableIso,
+  dedupe_key: nullableString,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_status', ['status'])
+  .index('by_org_dedupe', ['org_id', 'dedupe_key'])
+  .index('by_created_at', ['created_at']);
+
+const billingCustomer = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  provider: v.string(),
+  external_customer_id: nullableString,
+  email: nullableString,
+  status: v.string(),
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_external', ['provider', 'external_customer_id']);
+
+const subscription = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  customer_id: v.string(),
+  provider: v.string(),
+  external_subscription_id: nullableString,
+  plan: v.string(),
+  status: v.string(),
+  trial_ends_at: nullableIso,
+  current_period_start: nullableIso,
+  current_period_end: nullableIso,
+  cancel_at: nullableIso,
+  canceled_at: nullableIso,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_customer', ['customer_id'])
+  .index('by_external', ['provider', 'external_subscription_id']);
+
+const planLimit = defineTable({
+  id: v.string(),
+  plan: v.string(),
+  feature: v.string(),
+  limit_value: nullableNumber,
+  unit: v.string(),
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_plan', ['plan'])
+  .index('by_plan_feature', ['plan', 'feature']);
+
+const billingInvoice = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  customer_id: v.string(),
+  provider: v.string(),
+  external_invoice_id: v.string(),
+  number: nullableString,
+  status: v.string(),
+  amount_due_cents: v.number(),
+  amount_paid_cents: v.number(),
+  currency: v.string(),
+  hosted_invoice_url: nullableString,
+  due_at: nullableIso,
+  paid_at: nullableIso,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_customer', ['customer_id'])
+  .index('by_external', ['provider', 'external_invoice_id']);
+
+const usageEvent = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  feature: v.string(),
+  quantity: v.number(),
+  unit: v.string(),
+  source: v.string(),
+  metadata: any,
+  occurred_at: iso,
+  created_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_org_feature', ['org_id', 'feature'])
+  .index('by_org_occurred', ['org_id', 'occurred_at']);
+
+const exportJob = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  type: v.string(),
+  format: v.string(),
+  period: nullableString,
+  status: v.string(),
+  params: any,
+  row_count: nullableNumber,
+  file_ref: nullableString,
+  error: nullableString,
+  requested_by: nullableString,
+  created_at: iso,
+  started_at: nullableIso,
+  completed_at: nullableIso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_org_status', ['org_id', 'status'])
+  .index('by_created_at', ['created_at']);
+
+const consentRecord = defineTable({
+  id: v.string(),
+  org_id: nullableString,
+  subject_type: v.string(),
+  subject_id: v.string(),
+  kind: v.string(),
+  granted: v.boolean(),
+  source: nullableString,
+  captured_at: iso,
+  revoked_at: nullableIso,
+  created_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_subject', ['subject_type', 'subject_id'])
+  .index('by_org_kind', ['org_id', 'kind'])
+  .index('by_created_at', ['created_at']);
+
+const dataSubjectRequest = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  subject_type: v.string(),
+  subject_id: nullableString,
+  email: nullableString,
+  type: v.string(),
+  status: v.string(),
+  notes: nullableString,
+  due_at: nullableIso,
+  requested_at: iso,
+  completed_at: nullableIso,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_org_status', ['org_id', 'status'])
+  .index('by_email', ['email'])
+  .index('by_created_at', ['created_at']);
+
+const closePeriod = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  period_type: v.string(),
+  period_key: v.string(),
+  status: v.string(),
+  totals: any,
+  job_ids: v.array(v.string()),
+  batch_id: nullableString,
+  change_order_ids: v.array(v.string()),
+  closed_by: nullableString,
+  closed_at: iso,
+  reopened_by: nullableString,
+  reopened_at: nullableIso,
+  notes: nullableString,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_org_period', ['org_id', 'period_type', 'period_key'])
+  .index('by_org_status', ['org_id', 'status']);
+
+const writeBackBatch = defineTable({
+  id: v.string(),
+  batch_id: v.string(),
+  org_id: v.string(),
+  trigger: v.string(),
+  execution_mode: v.string(),
+  status: v.string(),
+  total_cents: v.number(),
+  entry_count: v.number(),
+  succeeded_count: v.number(),
+  failed_count: v.number(),
+  capability: any,
+  created_by: nullableString,
+  sent_at: nullableIso,
+  recalled_at: nullableIso,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_batch_id', ['batch_id'])
+  .index('by_org_status', ['org_id', 'status'])
+  .index('by_created_at', ['created_at']);
+
+const writeBackBatchItem = defineTable({
+  id: v.string(),
+  org_id: v.string(),
+  batch_id: v.string(),
+  write_back_id: nullableString,
+  cost_record_id: v.string(),
+  status: v.string(),
+  external_id: nullableString,
+  amount_cents: v.number(),
+  vendor: nullableString,
+  incurred_on: nullableIso,
+  error: nullableString,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_org', ['org_id'])
+  .index('by_batch', ['batch_id'])
+  .index('by_write_back', ['write_back_id'])
+  .index('by_cost_record', ['cost_record_id']);
+
+const platformAdmin = defineTable({
+  id: v.string(),
+  email: v.string(),
+  email_lower: v.string(),
+  token_hash: v.string(),
+  status: v.string(),
+  created_at: iso,
+  last_seen_at: nullableIso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_email_lower', ['email_lower'])
+  .index('by_token_hash', ['token_hash']);
+
+const landingLead = defineTable({
+  id: v.string(),
+  name: v.string(),
+  email: v.string(),
+  email_lower: v.string(),
+  company: nullableString,
+  phone_e164: nullableString,
+  trade: nullableString,
+  message: nullableString,
+  source: v.string(),
+  landing_path: nullableString,
+  referrer: nullableString,
+  utm_source: nullableString,
+  utm_medium: nullableString,
+  utm_campaign: nullableString,
+  utm_content: nullableString,
+  utm_term: nullableString,
+  consent_marketing: v.boolean(),
+  consent_at: nullableIso,
+  status: v.string(),
+  admin_notes: v.optional(nullableString),
+  owner_user_id: nullableString,
+  last_contacted_at: nullableIso,
+  converted_org_id: nullableString,
+  created_at: iso,
+  updated_at: iso,
+})
+  .index('by_uuid', ['id'])
+  .index('by_email_lower', ['email_lower'])
+  .index('by_status', ['status'])
+  .index('by_created_at', ['created_at']);
+
+const landingLeadEvent = defineTable({
+  id: v.string(),
+  lead_id: v.string(),
+  type: v.string(),
+  actor_type: v.string(),
+  actor_id: nullableString,
+  detail: any,
+  created_at: iso,
+})
+  .index('by_lead', ['lead_id'])
+  .index('by_created_at', ['created_at']);
+
 export default defineSchema({
   org,
   app_user: appUser,
@@ -745,4 +1119,23 @@ export default defineSchema({
   outbox,
   audit_log: auditLog,
   job_cost_summary: jobCostSummary,
+  membership_invite: membershipInvite,
+  auth_token: authToken,
+  auth_event: authEvent,
+  worker_invite: workerInvite,
+  notification_delivery: notificationDelivery,
+  billing_customer: billingCustomer,
+  subscription,
+  plan_limit: planLimit,
+  billing_invoice: billingInvoice,
+  usage_event: usageEvent,
+  export_job: exportJob,
+  consent_record: consentRecord,
+  data_subject_request: dataSubjectRequest,
+  close_period: closePeriod,
+  write_back_batch: writeBackBatch,
+  write_back_batch_item: writeBackBatchItem,
+  platform_admin: platformAdmin,
+  landing_lead: landingLead,
+  landing_lead_event: landingLeadEvent,
 });

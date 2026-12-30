@@ -90,6 +90,35 @@ export class AuthController {
     return { ...this.auth.toPublic(created.session), expiresAt: created.session.expiresAt };
   }
 
+  @Post('forgot-password')
+  @HttpCode(202)
+  async forgotPassword(
+    @Body() body: { email?: unknown } | undefined,
+    @Req() request: Request,
+  ) {
+    await this.auth.requestPasswordReset(body?.email, {
+      userAgent: request.headers['user-agent'] ?? null,
+      ip: request.ip ?? null,
+    });
+    return {
+      message: 'If an account exists for that email, a reset link has been sent.',
+    };
+  }
+
+  @Post('reset-password')
+  @HttpCode(200)
+  async resetPassword(@Body() body: { token?: unknown; password?: unknown } | undefined) {
+    await this.auth.resetPassword(body?.token, body?.password);
+    return { message: 'Password updated. Sign in with the new password.' };
+  }
+
+  @Post('verify-email')
+  @HttpCode(200)
+  async verifyEmail(@Body() body: { token?: unknown } | undefined) {
+    await this.auth.verifyEmail(body?.token);
+    return { message: 'Email verified.' };
+  }
+
   @Post('logout')
   @HttpCode(204)
   async logout(

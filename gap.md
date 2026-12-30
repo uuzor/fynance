@@ -18,7 +18,9 @@ This file lists what is still missing from the six-phase build and the paid-prod
 - **Convex deployment is current:** the schema plus `jobs:*`, `sync:*`, `channels:*` and `threads:*` functions are pushed to `agreeable-wolverine-92` using the deploy key in the gitignored `.env`. Manual job create succeeds through `POST /api/jobs` and the jobs UI. The test account `test.owner+ui@example.com` has three demo jobs and two live chat threads: Dana Ruiz with an open WhatsApp window, a receipt image and a playable voice note, plus Marcus Lee on SMS fallback.
 - **Known UI-only controls:** the chat quarantine buttons (`This is a crew member`, `Block sender`) only show a message because there is no approve/block endpoint yet. The WhatsApp business number field starts empty and takes the real number; no demo number is pre-filled.
 - **Frontend mock-data audit is done for the app surface.** Owner view, notifications, invite suggestions, chat cost links and job-dossier extras now read live API/Convex data. `lib/data.ts` is types, formatting helpers and static UI metadata only; seeded jobs, workers, threads, notifications and the demo owner/org snapshot were removed. Landing-page screenshots and marketing copy remain intentionally static.
-- **Builds and tests are green:** API build, web build and API lint pass, and the full API suite is 256/256. The `connections`, `month-export` and `writeback` specs now use Convex fakes instead of the removed Postgres fake. Docker/Postgres and live provider checks remain unavailable here.
+- **Landing lead capture and follow-up are live.** The landing page posts to public `POST /api/leads` and writes Convex `landing_lead` / `landing_lead_event` with UTM, referrer, dedupe and a 5-per-10-minute per-IP bucket. `/admin/leads` is a token-gated internal desk for search, status, owner notes and the event timeline; marketing consent is mirrored into `consent_record`.
+- **P0–P2 launch models and routes are in.** Team invites (`/api/team/invites`, `/accept-invite`), password reset and email verification tokens, worker invite history plus SMS/WhatsApp opt-in/out, durable `write_back_batch` rows, persisted `close_period` close/reopen, billing plan/usage snapshots, privacy consents and DSARs, export history, notification delivery log, and the platform lead admin API are implemented in Convex and the Nest API. Stripe, an email provider and the full export/delete worker are still external or pending.
+- **Builds and tests are green:** API build, web build and API lint pass, and the full API suite is 267/267 after the new platform service specs. The `connections`, `month-export` and `writeback` specs use Convex fakes instead of the removed Postgres fake. Docker/Postgres and live provider checks remain unavailable here.
 
 ## Priority summary
 
@@ -26,6 +28,7 @@ This file lists what is still missing from the six-phase build and the paid-prod
 | --- | --------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | 0   | Start now | External provider approvals and accounts                                        | Long lead times; they block launch even when code is ready                                                                              |
 | 0A  | P0        | Finish and integrate the Convex data layer                                      | Auth, jobs and chats are deployed and live; the remaining domains still use Postgres and Convex functions trust caller-supplied `orgId` |
+| 0B  | P1        | Landing lead follow-up and missing schema models                                | Capture is live; lead status, team invites, auth tokens, durable batches and close periods still need tables |
 | 1   | P0        | Authentication, sessions, roles and tenant boundary                             | Implemented; residual CSRF/security review                                                                                              |
 | 2   | P0        | Rate limits and security review                                                 | In-process limits are in; shared store and review remain                                                                                |
 | 3   | P0        | QuickBooks OAuth and live connection                                            | OAuth and Connections UI are in; provider credentials, callback registration and sandbox verification remain                            |
@@ -71,6 +74,31 @@ These are not code gaps. Start them immediately because they have external lead 
 - Port the row-level isolation tests to Convex or prove equivalent per-org filtering.
 
 **Done when:** the deployed Convex deployment has the production schema and functions, the chosen frontend path reads from it, no client can name another org, and the old Postgres path is either removed or documented as a temporary mirror.
+
+## 0B. Landing lead capture and remaining schema models
+
+**Current status:** the landing page posts to public `POST /api/leads`, which validates, normalises the phone to E.164 and writes `leads:submit`. `landing_lead` stores the contact, trade, message, source, path, referrer, UTM fields, marketing consent and admin notes. `landing_lead_event` records submitted, resubmitted, status and note events. A repeat email updates the existing lead, and marketing consent is mirrored into `consent_record`. `/admin/leads` lists and searches leads, changes status and owner notes, and shows the timeline behind `PLATFORM_ADMIN_TOKEN`.
+
+**Gap:** lead follow-up delivery is still logged rather than emailed, and the supplied owner id is not yet linked to an internal user picker.
+
+| Model | Why it is needed | Priority |
+|---|---|---|
+| `membership_invite` | Invite an office manager or bookkeeper to an existing org. Today only the owner is created at signup, and worker invites are not user accounts. | P0 |
+| `auth_token` | Email verification and password reset. `auth_session` covers login only. | P0 |
+| `auth_event` | Login failures, lockouts and session revocation for security review. `audit_log` is org-scoped and does not cover failed auth. | P1 |
+| `worker_invite` | Track opt-in, opt-out, delivery and resend state separately from `channel_message`. Worker rows have no invite state today. | P1 |
+| `write_back_batch` + `write_back_batch_item` | Persist a real batch, its trigger, status and per-item outcome. Batches currently live in `outbox.payload`, which makes non-dry-run recall and partial failure reporting fragile. | P0 |
+| `close_period` | Persist close day and close month decisions, who closed them and which jobs were included. The screen currently derives state each time. | P0 |
+| `notification_delivery` | Email/push delivery log, retry and unsubscribe state. In-app alerts do not reach an owner who is away. | P1 |
+| `billing_customer`, `subscription`, `plan_limit`, `billing_invoice` | Stripe customer, trial, plan, entitlement and dunning state. | P1 |
+| `usage_event` | Meter cost records, write-backs, workers and provider connections for plan limits and support. | P1 |
+| `export_job` | History and status for month exports and full-tenant exports. | P1 |
+| `consent_record`, `data_subject_request` | Marketing consent history and export/delete requests. The landing form now records consent, but there is no shared consent model. | P1 |
+| `landing_lead_note` or reuse `landing_lead_event` | Sales notes and status transitions. `landing_lead_event` can carry notes; add an authenticated admin route first. | P2 |
+
+**Next order:** the models in this table now exist and have API routes. The remaining work is provider integration: Stripe checkout/webhooks and entitlement enforcement, a real email sender for invite/reset/verification/digest messages, and an export/delete worker that produces files and carries out DSARs. Keep lead capture separate from tenant tables: a lead has no `org_id` until it converts, and `converted_org_id` is the only link.
+
+**Done when:** an internal user can list a lead, change its status and see the event timeline without direct database access, and the P0 models above exist with tests. This is now true; the remaining done-when is provider delivery, not model or admin access.
 
 ## 1. Authentication, sessions, roles and tenant boundary
 
@@ -141,7 +169,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 5. Batch recall, close-job wiring and write-back retry UI
 
-**Current status:** partially open. The server now has `POST /api/jobs/:id/close`, `POST /api/write-back/:id/retry`, `GET /api/outbox` and `POST /api/outbox/process`. Settings can run a dry-run batch through `POST /api/write-back/batches`, but close-day still calls the local `recallBatch()` mock and no component calls `closeJob` or `processOutbox`. Failed write-backs have no UI retry.
+**Current status:** mostly in. `write_back_batch` and `write_back_batch_item` persist dry-run and live batch metadata; `latestBatch` and `batchData` read the durable rows first, and recall marks the batch and items recalled. Close day and close month now record/reopen a `close_period` row through `/api/close-periods`. Residual gaps: the close-day screen does not yet call `POST /api/jobs/:id/close` for each job, failed write-backs have no inline retry action, and the outbox worker is still request-driven.
 
 **Required:**
 
@@ -156,7 +184,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 6. Data safety
 
-**Current status:** still open. Attachments use `AttachmentStore` on local disk (`local:<sha256>`). Audit rows are append-only and RLS tests exist, but there is no backup/restore, full tenant export, tenant deletion, retention policy or audit-log review surface. Month export is not a tenant export.
+**Current status:** partly in. `export_job` now records month exports and `GET /api/exports` lists them; `consent_record` and `data_subject_request` give privacy requests a persisted queue through `/api/privacy`. Attachments still use `AttachmentStore` on local disk (`local:<sha256>`). There is no backup/restore, full tenant export worker, tenant deletion, retention policy or audit-log review surface.
 
 **Required:**
 
@@ -172,7 +200,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 7. End-to-end verification
 
-**Current status:** API and web builds pass, API lint passes with warnings, and the job/import specs pass (20 tests). The full API suite is 231/238; seven legacy tests still use the removed Postgres fake. The live jobs list, manual create, jobs UI and chat send path are verified against the deployed Convex functions; the test account has three demo jobs. Chat routing was verified both ways: Marcus Lee's closed WhatsApp window sent by SMS with the fallback toast, and a simulated inbound WhatsApp on Dana Ruiz reopened the window for WhatsApp sends. The browser rendered Dana's receipt image full-size and played the voice note in the bubble. Docker/Postgres is unavailable here, so database invariant and RLS SQL were not run. No Jobber webhook replay or Intuit sandbox path was verified in this pass.
+**Current status:** API and web builds pass, API lint passes with warnings, and the full API suite is 267/267. The live jobs list, manual create, jobs UI and chat send path are verified against the deployed Convex functions; the test account has three demo jobs. Chat routing was verified both ways: Marcus Lee's closed WhatsApp window sent by SMS with the fallback toast, and a simulated inbound WhatsApp on Dana Ruiz reopened the window for WhatsApp sends. The browser rendered Dana's receipt image full-size and played the voice note in the bubble. Docker/Postgres is unavailable here, so database invariant and RLS SQL were not run. No Jobber webhook replay or Intuit sandbox path was verified in this pass.
 
 **Required:**
 
@@ -187,7 +215,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 8. Owner notifications
 
-**Gap:** alerts exist only in the app. There is no email, push, digest or delivery scheduler. `notification_kinds` mutes rules but does not deliver them.
+**Gap:** alerts exist only in the app. `notification_delivery` and `GET /api/notifications/deliveries` now log and expose queued/sent/failed deliveries, but no email or push provider, scheduler, digest or unsubscribe flow is wired. `notification_kinds` mutes rules but does not deliver them.
 
 **Required:**
 
@@ -202,7 +230,7 @@ These are not code gaps. Start them immediately because they have external lead 
 
 ## 9. Billing
 
-**Gap:** no billing provider, subscription model, trial, plan limit, invoice, tax or dunning flow.
+**Gap:** no billing provider, checkout, tax or dunning flow. `billing_customer`, `subscription`, `plan_limit`, `billing_invoice` and `usage_event` now exist, `GET /api/billing` returns plan and usage compared with defaults, and `POST /api/billing/usage` records metered events. Stripe webhooks and entitlement enforcement are not wired.
 
 **Required:**
 

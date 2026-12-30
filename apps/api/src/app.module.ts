@@ -12,8 +12,10 @@ import { ChangeOrdersModule } from './change-orders/change-orders.module.js';
 import { CostsModule } from './costs/costs.module.js';
 import { DbModule } from './db/db.module.js';
 import { JobsModule } from './jobs/jobs.module.js';
+import { LeadsModule } from './leads/leads.module.js';
 import { ObservabilityModule } from './observability/observability.module.js';
 import { OnboardingModule } from './onboarding/onboarding.module.js';
+import { PlatformModule } from './platform/platform.module.js';
 import { RequestContextMiddleware } from './observability/request-context.middleware.js';
 import { JobberModule } from './providers/jobber/jobber.module.js';
 import { RateLimitMiddleware } from './security/rate-limit.middleware.js';
@@ -45,6 +47,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     CostsModule,
     SettingsModule,
     WorkersModule,
+    LeadsModule,
+    PlatformModule,
     ThreadsModule,
     AttachmentsModule,
     AccountingModule,

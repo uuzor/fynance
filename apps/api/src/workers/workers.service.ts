@@ -181,17 +181,30 @@ export class WorkersService {
 
     let invite: WorkerInviteDto | null = null;
     let inviteError: string | null = null;
+    const inviteText = inviteBody(name, created.orgName);
     try {
       invite = await this.channels.sendToWorker(
         orgId,
         created.id,
-        inviteBody(name, created.orgName),
+        inviteText,
         { channel: created.channel },
       );
     } catch (cause) {
       inviteError =
         cause instanceof Error ? cause.message : 'Invite could not be sent';
     }
+    await this.convex
+      .mutation('workerInvites:record', {
+        orgId,
+        workerId: created.id,
+        channel: invite?.channel ?? created.channel,
+        phone,
+        body: inviteText,
+        delivery: invite?.delivery ?? 'failed',
+        providerMessageId: invite?.id ?? null,
+        error: inviteError,
+      })
+      .catch(() => undefined);
 
     return {
       worker: {
@@ -229,12 +242,25 @@ export class WorkersService {
       throw new BadRequestException('worker has no phone number');
     }
 
+    const inviteText = inviteBody(worker.display_name, worker.org_name);
     const response = await this.channels.sendToWorker(
       orgId,
       worker.id,
-      inviteBody(worker.display_name, worker.org_name),
+      inviteText,
       requested ? { channel: requested } : {},
     );
+    await this.convex
+      .mutation('workerInvites:record', {
+        orgId,
+        workerId: worker.id,
+        channel: response.channel,
+        phone: worker.phone_e164,
+        body: inviteText,
+        delivery: response.delivery,
+        providerMessageId: response.id,
+        error: response.error,
+      })
+      .catch(() => undefined);
     return {
       id: response.id,
       workerId: response.workerId,

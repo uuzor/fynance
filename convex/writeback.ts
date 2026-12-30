@@ -178,6 +178,26 @@ export const createDryRunBatch = mutation({
     const trigger = args.trigger ?? 'manual';
     const now = nowIso();
     const actorId = await resolveActorId(ctx, args.orgId, args.actorId ?? null);
+    const batchRecordId = newId();
+    const totalCents = eligible.reduce((sum, item) => sum + item.amountCents, 0);
+    await ctx.db.insert('write_back_batch', {
+      id: batchRecordId,
+      batch_id: batchId,
+      org_id: args.orgId,
+      trigger,
+      execution_mode: 'dry_run',
+      status: 'running',
+      total_cents: totalCents,
+      entry_count: eligible.length,
+      succeeded_count: 0,
+      failed_count: 0,
+      capability: null,
+      created_by: actorId,
+      sent_at: null,
+      recalled_at: null,
+      created_at: now,
+      updated_at: now,
+    });
     const items = [];
     for (const [index, item] of eligible.entries()) {
       const writeBackId = newId();
@@ -224,6 +244,21 @@ export const createDryRunBatch = mutation({
         dispatched_at: now,
         last_error: null,
       });
+      await ctx.db.insert('write_back_batch_item', {
+        id: newId(),
+        org_id: args.orgId,
+        batch_id: batchId,
+        write_back_id: writeBackId,
+        cost_record_id: item.costRecordId,
+        status: 'succeeded',
+        external_id: externalId,
+        amount_cents: item.amountCents,
+        vendor: item.vendor,
+        incurred_on: item.incurredOn,
+        error: null,
+        created_at: now,
+        updated_at: now,
+      });
       items.push({
         writeBackId,
         costRecordId: item.costRecordId,
@@ -231,6 +266,12 @@ export const createDryRunBatch = mutation({
         externalId,
       });
     }
+    await ctx.db.patch(batchRecordId, {
+      status: 'succeeded',
+      succeeded_count: items.length,
+      sent_at: now,
+      updated_at: now,
+    });
     await writeAudit(ctx, {
       orgId: args.orgId,
       actorId,
@@ -255,14 +296,20 @@ export const recallDryRunBatch = mutation({
     actorId: v.optional(nullableString),
   },
   handler: async (ctx, args) => {
+    const batch = (await byOrg(ctx, 'write_back_batch', args.orgId)).find(
+      (row) => row.batch_id === args.batchId,
+    );
     const outbox = (await byOrg(ctx, 'outbox', args.orgId)).filter(
       (row) =>
         row.aggregate_type === 'write_back' &&
         row.event_type === 'writeback.execute' &&
         row.payload?.batchId === args.batchId,
     );
-    if (outbox.length === 0) fail('not_found', 'batch not found');
+    if (!batch && outbox.length === 0) fail('not_found', 'batch not found');
     if (outbox.some((row) => row.payload?.dryRun !== true)) {
+      fail('conflict', 'only dry-run batches can be recalled');
+    }
+    if (batch && batch.execution_mode !== 'dry_run') {
       fail('conflict', 'only dry-run batches can be recalled');
     }
     const writeBackIds = new Set(
@@ -273,6 +320,20 @@ export const recallDryRunBatch = mutation({
     );
     for (const row of writebacks) await ctx.db.delete(row._id);
     for (const row of outbox) await ctx.db.delete(row._id);
+    const now = nowIso();
+    if (batch) {
+      await ctx.db.patch(batch._id, {
+        status: 'recalled',
+        recalled_at: now,
+        updated_at: now,
+      });
+      const batchItems = (await byOrg(ctx, 'write_back_batch_item', args.orgId)).filter(
+        (row) => row.batch_id === args.batchId,
+      );
+      for (const row of batchItems) {
+        await ctx.db.patch(row._id, { status: 'recalled', updated_at: now });
+      }
+    }
     const actorId = await resolveActorId(ctx, args.orgId, args.actorId ?? null);
     await writeAudit(ctx, {
       orgId: args.orgId,
@@ -334,6 +395,20 @@ export const list = query({
 export const latestBatch = query({
   args: { orgId: v.string() },
   handler: async (ctx, args) => {
+    const batch = (await byOrg(ctx, 'write_back_batch', args.orgId))
+      .filter((row) => row.status !== 'recalled')
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+    if (batch) {
+      return {
+        batchId: batch.batch_id,
+        createdAt: batch.created_at,
+        trigger: batch.trigger,
+        dryRun: batch.execution_mode === 'dry_run',
+        entries: Number(batch.entry_count ?? 0),
+        status: batch.status,
+        totalCents: Number(batch.total_cents ?? 0),
+      };
+    }
     const events = (await byOrg(ctx, 'outbox', args.orgId))
       .filter(
         (row) =>
@@ -355,6 +430,34 @@ export const latestBatch = query({
       trigger: latest.payload?.trigger ?? null,
       dryRun: latest.payload?.dryRun === true,
       entries: batchEvents.length,
+      status: 'sent',
+      totalCents: null,
+    };
+  },
+});
+
+export const listBatches = query({
+  args: { orgId: v.string(), status: v.optional(v.union(v.string(), v.null())), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const rows = (await byOrg(ctx, 'write_back_batch', args.orgId))
+      .filter((row) => !args.status || row.status === args.status)
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .slice(0, Math.min(Math.max(Math.trunc(args.limit ?? 50), 1), 200));
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        batchId: row.batch_id,
+        trigger: row.trigger,
+        executionMode: row.execution_mode,
+        status: row.status,
+        totalCents: Number(row.total_cents ?? 0),
+        entryCount: Number(row.entry_count ?? 0),
+        succeededCount: Number(row.succeeded_count ?? 0),
+        failedCount: Number(row.failed_count ?? 0),
+        createdAt: row.created_at,
+        sentAt: row.sent_at,
+        recalledAt: row.recalled_at,
+      })),
     };
   },
 });
@@ -378,13 +481,46 @@ export const listOutbox = query({
 export const batchData = query({
   args: { orgId: v.string(), batchId: v.string() },
   handler: async (ctx, args) => {
-    const [outbox, writebacks, costs] = await Promise.all([
+    const [batch, batchItems, outbox, writebacks, costs] = await Promise.all([
+      byOrg(ctx, 'write_back_batch', args.orgId),
+      byOrg(ctx, 'write_back_batch_item', args.orgId),
       byOrg(ctx, 'outbox', args.orgId),
       byOrg(ctx, 'write_back', args.orgId),
       byOrg(ctx, 'cost_record', args.orgId),
     ]);
     const writebackById = new Map(writebacks.map((row) => [row.id, row]));
     const costById = new Map(costs.map((row) => [row.id, row]));
+    const record = batch.find((row) => row.batch_id === args.batchId);
+    if (record) {
+      return batchItems
+        .filter((row) => row.batch_id === args.batchId)
+        .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
+        .map((item) => {
+          const writeback = item.write_back_id ? writebackById.get(item.write_back_id) : null;
+          const cost = costById.get(item.cost_record_id);
+          return {
+            payload: {
+              batchId: args.batchId,
+              writeBackId: item.write_back_id,
+              trigger: record.trigger,
+              dryRun: record.execution_mode === 'dry_run',
+            },
+            outbox_status: item.status,
+            outbox_error: item.error,
+            created_at: item.created_at,
+            write_back_id: item.write_back_id ?? '',
+            cost_record_id: item.cost_record_id,
+            write_back_status: writeback?.status ?? item.status,
+            external_id: item.external_id ?? writeback?.external_id ?? null,
+            attempts: Number(writeback?.attempts ?? 0),
+            last_error: item.error ?? writeback?.last_error ?? null,
+            vendor_name_raw: item.vendor ?? cost?.vendor_name_raw ?? null,
+            amount_cents: Number(item.amount_cents ?? cost?.amount_cents ?? 0),
+            incurred_on: item.incurred_on ?? cost?.incurred_on ?? null,
+            record_status: cost?.status ?? null,
+          };
+        });
+    }
     return outbox
       .filter(
         (row) =>

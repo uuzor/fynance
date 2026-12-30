@@ -59,7 +59,7 @@ export interface AuthSession {
   activeOrg: {
     id: string;
     name: string;
-    role: "owner" | "office" | "technician";
+    role: "owner" | "office" | "bookkeeper" | "technician";
   };
   orgs: { id: string; name: string; role: string }[];
   onboardingCompleted: boolean;
@@ -1155,4 +1155,317 @@ export function sendThreadMessage(
       body: JSON.stringify(input),
     },
   );
+}
+
+export interface LandingLeadInput {
+  name: string;
+  email: string;
+  company?: string;
+  phone?: string;
+  trade?: string;
+  message?: string;
+  source?: string;
+  landingPath?: string;
+  referrer?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  utmTerm?: string;
+  consentMarketing?: boolean;
+}
+
+export interface LandingLeadResult {
+  id: string;
+  created: boolean;
+  status: string;
+}
+
+export function submitLandingLead(
+  input: LandingLeadInput,
+): Promise<LandingLeadResult> {
+  return request<LandingLeadResult>("/leads", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/* ── Team invites ─────────────────────────────────────────── */
+
+export type ApiMemberRole = "owner" | "office" | "bookkeeper" | "technician";
+
+export interface ApiMembershipInvite {
+  id: string;
+  orgId: string;
+  email: string;
+  role: ApiMemberRole;
+  status: "pending" | "accepted" | "revoked" | "expired";
+  invitedBy: string | null;
+  expiresAt: string;
+  acceptedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApiCreatedInvite {
+  invite: ApiMembershipInvite;
+  acceptUrl: string;
+  expiresAt: string;
+}
+
+export function acceptInvite(input: {
+  token: string;
+  name?: string;
+  password: string;
+}): Promise<AuthSession> {
+  return request<AuthSession>("/auth/accept-invite", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function requestPasswordReset(email: string): Promise<{ message: string }> {
+  return request<{ message: string }>("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function resetPassword(
+  token: string,
+  password: string,
+): Promise<{ message: string }> {
+  return request<{ message: string }>("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, password }),
+  });
+}
+
+export function listTeamInvites(): Promise<ApiMembershipInvite[]> {
+  return request<ApiMembershipInvite[]>("/team/invites");
+}
+
+export function createTeamInvite(input: {
+  email: string;
+  role: ApiMemberRole;
+}): Promise<ApiCreatedInvite> {
+  return request<ApiCreatedInvite>("/team/invites", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function revokeTeamInvite(id: string): Promise<{ id: string; status: string }> {
+  return request<{ id: string; status: string }>(`/team/invites/${id}`, {
+    method: "DELETE",
+  });
+}
+
+/* ── Close periods ────────────────────────────────────────── */
+
+export interface ApiClosePeriod {
+  id: string;
+  org_id: string;
+  period_type: "day" | "month";
+  period_key: string;
+  status: "closed" | "reopened";
+  totals: Record<string, unknown> | null;
+  job_ids: string[];
+  batch_id: string | null;
+  change_order_ids: string[];
+  closed_by: string | null;
+  closed_at: string;
+  reopened_by: string | null;
+  reopened_at: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getClosePeriod(
+  periodType: "day" | "month",
+  periodKey: string,
+): Promise<ApiClosePeriod | null> {
+  return request<ApiClosePeriod | null>(
+    `/close-periods/one?type=${encodeURIComponent(periodType)}&key=${encodeURIComponent(periodKey)}`,
+  );
+}
+
+export function closePeriod(input: {
+  periodType: "day" | "month";
+  periodKey: string;
+  totals?: Record<string, unknown>;
+  jobIds?: string[];
+  batchId?: string | null;
+  changeOrderIds?: string[];
+  notes?: string;
+}): Promise<ApiClosePeriod> {
+  return request<ApiClosePeriod>("/close-periods", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function reopenClosePeriod(
+  periodType: "day" | "month",
+  periodKey: string,
+  notes?: string,
+): Promise<ApiClosePeriod> {
+  return request<ApiClosePeriod>("/close-periods/reopen", {
+    method: "POST",
+    body: JSON.stringify({ periodType, periodKey, notes }),
+  });
+}
+
+/* ── Billing / privacy / exports ──────────────────────────── */
+
+export interface ApiBillingLimit {
+  feature: string;
+  unit: string;
+  limit: number | null;
+  used: number;
+}
+
+export interface ApiBillingSnapshot {
+  org: { id: string; name: string; plan: string };
+  customer: Record<string, unknown> | null;
+  subscription: Record<string, unknown> | null;
+  limits: ApiBillingLimit[];
+  usage: { feature: string; quantity: number }[];
+  invoices: Record<string, unknown>[];
+}
+
+export function getBilling(): Promise<ApiBillingSnapshot> {
+  return request<ApiBillingSnapshot>("/billing");
+}
+
+export function recordUsage(input: {
+  feature: string;
+  quantity: number;
+  unit: string;
+  source?: string;
+}): Promise<{ id: string }> {
+  return request<{ id: string }>("/billing/usage", {
+    method: "POST",
+    body: JSON.stringify({ source: "app", ...input }),
+  });
+}
+
+export function listExports(): Promise<{ items: Record<string, unknown>[] }> {
+  return request<{ items: Record<string, unknown>[] }>("/exports");
+}
+
+export function listNotificationDeliveries(): Promise<Record<string, unknown>[]> {
+  return request<Record<string, unknown>[]>("/notifications/deliveries");
+}
+
+/* ── Platform admin leads ─────────────────────────────────── */
+
+export interface ApiAdminLead {
+  id: string;
+  name: string;
+  email: string;
+  company: string | null;
+  phone: string | null;
+  trade: string | null;
+  message: string | null;
+  source: string;
+  landingPath: string | null;
+  referrer: string | null;
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+  utmContent: string | null;
+  utmTerm: string | null;
+  consentMarketing: boolean;
+  consentAt: string | null;
+  status: string;
+  adminNotes: string | null;
+  ownerUserId: string | null;
+  lastContactedAt: string | null;
+  convertedOrgId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApiAdminLeadList {
+  items: ApiAdminLead[];
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface ApiAdminLeadDetail {
+  lead: ApiAdminLead;
+  events: {
+    id: string;
+    type: string;
+    actor_type: string;
+    actor_id: string | null;
+    detail: Record<string, unknown> | null;
+    created_at: string;
+  }[];
+}
+
+async function adminRequest<T>(
+  token: string,
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const headers = new Headers(init?.headers);
+  headers.set("x-admin-token", token);
+  if (typeof init?.body === "string") headers.set("content-type", "application/json");
+  const response = await fetch(`${API_URL}/api/admin/leads${path}`, {
+    ...init,
+    cache: "no-store",
+    headers,
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message =
+      payload && typeof payload.message === "string"
+        ? payload.message
+        : `Request failed with ${response.status}`;
+    throw new ApiError(message, response.status);
+  }
+  return payload as T;
+}
+
+export function adminLeads(
+  token: string,
+  params: { q?: string; status?: string } = {},
+): Promise<ApiAdminLeadList> {
+  const query = new URLSearchParams();
+  if (params.q) query.set("q", params.q);
+  if (params.status) query.set("status", params.status);
+  const suffix = query.toString() ? `?${query}` : "";
+  return adminRequest<ApiAdminLeadList>(token, suffix);
+}
+
+export function adminLead(
+  token: string,
+  id: string,
+): Promise<ApiAdminLeadDetail | null> {
+  return adminRequest<ApiAdminLeadDetail | null>(token, `/${id}`);
+}
+
+export function updateAdminLead(
+  token: string,
+  id: string,
+  patch: { status?: string; adminNotes?: string | null },
+): Promise<ApiAdminLead> {
+  return adminRequest<ApiAdminLead>(token, `/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function addAdminLeadNote(
+  token: string,
+  id: string,
+  note: string,
+): Promise<{ id: string; note: string; createdAt: string }> {
+  return adminRequest(token, `/${id}/notes`, {
+    method: "POST",
+    body: JSON.stringify({ note }),
+  });
 }

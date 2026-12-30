@@ -54,6 +54,8 @@ export interface RateLimitConfig {
   apiWindowMs: number;
   loginMax: number;
   loginWindowMs: number;
+  leadMax: number;
+  leadWindowMs: number;
 }
 
 function positiveInt(raw: string | undefined, fallback: number): number {
@@ -72,5 +74,8 @@ export function rateLimitConfigFromEnv(
     loginMax: positiveInt(env.RATE_LIMIT_LOGIN_MAX, 10),
     loginWindowMs:
       positiveInt(env.RATE_LIMIT_LOGIN_WINDOW_SECONDS, 900) * 1000,
+    leadMax: positiveInt(env.RATE_LIMIT_LEAD_MAX, 5),
+    leadWindowMs:
+      positiveInt(env.RATE_LIMIT_LEAD_WINDOW_SECONDS, 600) * 1000,
   };
 }
