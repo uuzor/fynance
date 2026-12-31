@@ -14,6 +14,8 @@ The Unkey project is `fynance`. It contains two apps:
 - `fynance` is the Next.js web app, built from `apps/web`.
 - `api` is the NestJS API, built from `apps/api/Dockerfile` with the repository root as the build context.
 
+Web production currently runs `feat/live-workbench-review-flow` because `main` still lacks the port-binding fix. Auto-deploy is off for the web app until that branch is merged; the API auto-deploys from `main`.
+
 ## How it is wired
 
 - The web app proxies `/api/*` to `API_PROXY_TARGET` through `apps/web/next.config.mjs`.
