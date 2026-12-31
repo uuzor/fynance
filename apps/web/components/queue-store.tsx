@@ -11,34 +11,28 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  QUEUE_BUFFER_SEED,
-  TODAY,
-  pct,
-  type CostRow,
-  type Job,
-  type MatchedEntry,
-  type OwnerFlag,
-  type QueueItem,
-} from '@/lib/data'
-import {
-  addOwnerFlag as addOwnerFlagRequest,
-  allocateCost,
-  allocateTimeEntry,
   ApiError,
-  DATA_SOURCE,
-  confirmDuplicate,
-  correctCost,
-  dismissCost,
+  allocateCostRecord,
+  allocateTimeEntry,
+  confirmDuplicateCostRecord,
+  correctCostRecord,
+  dismissCostRecord,
   dismissTimeEntry,
-  nudgeCost,
-  rejectDuplicate,
-  sendQuickBooksBatch,
-  writeOffCost,
+  getAlerts,
+  getMatched,
+  getReview,
+  nudgeCostRecord,
+  rejectDuplicateCostRecord,
+  writeOffCostRecord,
   writeOffTimeEntry,
-  type CostCorrectionInput,
-  type OutboundMessage,
+  type ApiAlert,
+  type ApiMatchedItem,
+  type ApiReviewItem,
 } from '@/lib/api'
-import { useReadData } from '@/lib/read-data'
+import { timeLabel } from '@/lib/adapters/common'
+import { ledgerFor, type JobLedger as LiveJobLedger } from '@/lib/adapters/jobs'
+import { useJobs } from '@/lib/jobs-store'
+import type { Job, MatchedEntry, QueueItem } from '@/lib/data'
 
 export type DecisionKind = 'confirmed' | 'reassigned' | 'split' | 'dismissed' | 'written_off'
 
@@ -66,42 +60,14 @@ export interface Correction {
   at: string
 }
 
-
-export interface JobLabel {
-  displayName: string | null
-  reference: string | null
-  label: string
-}
-
-export interface JobLedger {
+export interface JobLedger extends LiveJobLedger {
   job: Job
-  estimate: number
-  known: number
-  unknown: number
-  materialSpent: number
-  materialBudget: number
-  materialPct: number
-  labourSpent: number
-  labourBudget: number
-  labourPct: number
-  schedulePct: number
-  variance: number
-  variancePct: number
-  projectedVariance: number
-  burning: boolean
-  costRows: CostRow[]
 }
 
 export interface MatchedSummary {
   count: number
   total: number
   entries: MatchedEntry[]
-}
-
-export interface SendBatchResult {
-  ok: boolean
-  batchId: string | null
-  message: string
 }
 
 interface Toast {
@@ -117,99 +83,142 @@ interface State {
   corrections: Correction[]
   snoozed: string[]
   batchSentAt: string | null
-  batchId: string | null
   changeOrders: string[]
-  ownerFlags: OwnerFlag[]
-  jobLabels: Record<string, JobLabel>
 }
 
 const initialState: State = {
   open: [],
-  buffered: QUEUE_BUFFER_SEED,
+  buffered: [],
   resolutions: [],
   corrections: [],
   snoozed: [],
   batchSentAt: null,
-  batchId: null,
   changeOrders: [],
-  ownerFlags: [],
-  jobLabels: {},
 }
 
-export const isStrong = (item: QueueItem) =>
-  item.status !== 'duplicate' && item.candidates[0]?.confidence === 'strong'
+export const isStrong = (item: QueueItem) => item.candidates[0]?.confidence === 'strong'
 
-function appendUnique(list: QueueItem[], additions: QueueItem[]) {
-  const seen = new Set(list.map((i) => i.id))
-  return [...list, ...additions.filter((a) => !seen.has(a.id))]
+function messageOf(cause: unknown, fallback: string): string {
+  return cause instanceof ApiError
+    ? cause.message
+    : cause instanceof Error
+      ? cause.message
+      : fallback
 }
 
-function isoFromInput(value: string): string | null {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
-  const parsed = Date.parse(value)
-  if (Number.isNaN(parsed)) return null
-  return new Date(parsed).toISOString().slice(0, 10)
+function shortDate(iso: string): string {
+  const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`)
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10)
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(date)
 }
 
-function buildLedger(job: Job, open: QueueItem[], resolutions: Resolution[]): JobLedger {
-  const baseMaterial =
-    job.knownMaterial ?? job.costs.filter((c) => c.category === 'material').reduce((s, c) => s + c.amount, 0)
-  const baseLabour =
-    job.knownLabour ?? job.costs.filter((c) => c.category === 'labour').reduce((s, c) => s + c.amount, 0)
+function dateOnlyLabel(iso: string): string {
+  const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`)
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10)
+  return new Intl.DateTimeFormat('en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(date)
+}
 
-  const addedRows: CostRow[] = []
-  for (const r of resolutions) {
-    if (r.kind === 'dismissed' || r.kind === 'written_off') continue
-    r.allocations
-      .filter((a) => a.jobId === job.id || a.jobId === job.uuid)
-      .forEach((a, idx) => {
-        addedRows.push({
-          id: `${r.id}-${job.id}-${idx}`,
-          vendor: r.item.vendor,
-          amount: a.amount,
-          dayLabel: 'Today',
-          source: r.item.source === 'voice' ? 'whatsapp' : (r.item.source as CostRow['source']),
-          category: r.item.kind === 'time_entry' ? 'labour' : 'material',
-          ref: r.kind === 'split' ? `split of ${r.item.id}` : `decision ${r.id}`,
-          receipt: Boolean(r.item.receipt),
-          fromResolution: true,
-        })
-      })
-  }
+function isoDate(value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const direct = new Date(trimmed)
+  if (!Number.isNaN(direct.getTime())) return direct.toISOString().slice(0, 10)
+  const withYear = new Date(`${trimmed} ${new Date().getFullYear()}`)
+  return Number.isNaN(withYear.getTime())
+    ? null
+    : withYear.toISOString().slice(0, 10)
+}
 
-  const materialSpent =
-    baseMaterial +
-    addedRows.filter((row) => row.category === 'material').reduce((sum, row) => sum + row.amount, 0)
-  const labourSpent =
-    baseLabour +
-    addedRows.filter((row) => row.category === 'labour').reduce((sum, row) => sum + row.amount, 0)
-  const known = materialSpent + labourSpent
-  const unknown = open
-    .filter(
-      (i) =>
-        i.status !== 'duplicate' &&
-        (i.candidates[0]?.jobId === job.id || i.candidates[0]?.jobId === job.uuid),
-    )
-    .reduce((s, i) => s + i.amount, 0)
-
-  const variance = known - job.estimate
+function toQueueItem(item: ApiReviewItem): QueueItem {
+  const receipt =
+    item.media[0]?.url ||
+    (item.attachments[0] ? `/api/attachments/${item.attachments[0].id}` : null)
+  const arrived = timeLabel(item.createdAt)
+  const sender = item.sender
   return {
-    job,
-    estimate: job.estimate,
-    known,
-    unknown,
-    materialSpent,
-    materialBudget: job.materialBudget,
-    materialPct: pct(materialSpent, job.materialBudget),
-    labourSpent,
-    labourBudget: job.labourBudget,
-    labourPct: pct(labourSpent, job.labourBudget),
-    schedulePct: job.schedulePct,
-    variance,
-    variancePct: pct(variance, job.estimate),
-    projectedVariance: known + unknown - job.estimate,
-    burning: pct(labourSpent, job.labourBudget) > job.schedulePct + 10,
-    costRows: [...job.costs, ...addedRows],
+    id: item.id,
+    kind: item.kind,
+    vendor: item.vendor,
+    amount: item.amountCents / 100,
+    dateLabel: dateOnlyLabel(item.incurredOn),
+    dayLabel: dateOnlyLabel(item.incurredOn),
+    source: item.source,
+    status: item.status,
+    reason: item.reason,
+    arrivalLabel: arrived,
+    sender: sender ? { workerId: sender.workerId, name: sender.name } : undefined,
+    message: item.message ?? undefined,
+    messageCaption: sender
+      ? `${sender.name} · ${arrived}`
+      : item.sourceExternalId ?? undefined,
+    receipt,
+    receiptAlt: receipt ? `Receipt for ${item.vendor}` : undefined,
+    receiptNote:
+      receipt && item.attachments.length > 1
+        ? `${item.attachments.length} pages attached`
+        : undefined,
+    fields: {
+      vendor: item.vendor,
+      amount: (item.amountCents / 100).toFixed(2),
+      date: shortDate(item.incurredOn),
+    },
+    candidates: item.candidates.map((candidate) => ({
+      jobId: candidate.jobId,
+      confidence: candidate.confidence,
+      reasons: candidate.reasons,
+      counter: candidate.counter,
+      label: candidate.label,
+      reference: candidate.reference,
+      jobNumber: candidate.jobNumber,
+      customer: candidate.customer,
+    })),
+    duplicateOf: item.duplicateOf
+      ? {
+          ref:
+            item.duplicateOf.reference ??
+            item.duplicateOf.jobLabel ??
+            'another charge',
+          vendor: item.duplicateOf.vendor,
+          amount: item.duplicateOf.amountCents / 100,
+          dayLabel: dateOnlyLabel(item.duplicateOf.incurredOn),
+          jobId: item.duplicateOf.jobId ?? '',
+        }
+      : undefined,
+    qbo:
+      item.source === 'qbo' && item.sourceExternalId
+        ? { id: item.sourceExternalId, synced: timeLabel(item.createdAt) }
+        : undefined,
+    waitingOn: item.waitingOn
+      ? {
+          workerId: item.waitingOn.workerId,
+          name: item.waitingOn.workerName,
+          askedAt: timeLabel(item.waitingOn.askedAt),
+          question: item.waitingOn.question,
+        }
+      : undefined,
+    threadHref: sender ? `/app/chats/${sender.workerId}` : undefined,
+  }
+}
+
+function toMatchedEntry(item: ApiMatchedItem): MatchedEntry {
+  return {
+    id: item.id,
+    vendor: item.vendor ?? 'Purchase',
+    amount: item.amountCents / 100,
+    jobId: item.jobId,
+    jobReference: item.reference ?? item.jobNumber ?? item.jobLabel,
+    channel:
+      item.source === 'qbo' || item.source === 'quickbooks' ? 'qbo' : 'whatsapp',
+    dayLabel: dateOnlyLabel(item.incurredOn),
   }
 }
 
@@ -221,20 +230,21 @@ interface QueueContextValue {
   ledgers: Record<string, JobLedger>
   ledger: (jobId: string) => JobLedger | undefined
   matched: MatchedSummary
+  alerts: ApiAlert[]
   notificationsOpen: number
-  decide: (itemId: string, kind: DecisionKind, allocations: Allocation[]) => string
+  loading: boolean
+  error: string | null
+  refresh: () => Promise<void>
+  decide: (itemId: string, kind: DecisionKind, allocations: Allocation[]) => Promise<string>
   undo: () => void
   setWhy: (resolutionId: string, why: string) => void
   flushBuffer: () => void
-  correctField: (itemId: string, field: 'vendor' | 'amount' | 'date', value: string) => void
+  correctField: (itemId: string, field: 'vendor' | 'amount' | 'date', value: string) => Promise<boolean>
+  nudgeItem: (itemId: string) => Promise<void>
   snoozeNotification: (id: string) => void
   raiseChangeOrder: (id: string) => void
-  sendBatch: () => Promise<SendBatchResult>
+  sendBatch: () => void
   recallBatch: () => void
-  addOwnerFlag: (jobId: string, text: string) => Promise<boolean>
-  nudge: (itemId: string) => Promise<void>
-  jobLabels: Record<string, JobLabel>
-  setJobLabel: (jobId: string, label: JobLabel) => void
   toast: Toast | null
   pushToast: (text: string, undoable?: boolean) => void
   clearToast: () => void
@@ -247,26 +257,22 @@ let resolutionSeq = 0
 let correctionSeq = 0
 
 export function QueueProvider({ children }: { children: ReactNode }) {
-  const read = useReadData()
-  const [state, setState] = useState<State>(() => ({
-    ...initialState,
-    open: read.queue,
-    buffered: read.buffered,
-    ownerFlags: read.ownerFlags,
-  }))
+  const { jobs } = useJobs()
+  const [state, setState] = useState<State>(initialState)
+  const [matched, setMatched] = useState<MatchedSummary>({ count: 0, total: 0, entries: [] })
+  const [alerts, setAlerts] = useState<ApiAlert[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [toast, setToast] = useState<Toast | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mounted = useRef(true)
 
   useEffect(() => {
-    setState((previous) => {
-      const decided = new Set(previous.resolutions.map((resolution) => resolution.item.id))
-      return {
-        ...previous,
-        open: read.queue.filter((item) => !decided.has(item.id)),
-        buffered: read.buffered,
-      }
-    })
-  }, [read.queue, read.buffered])
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const pushToast = useCallback((text: string, undoable = false) => {
     toastSeq += 1
@@ -280,404 +286,260 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setToast(null)
   }, [])
 
+  const refresh = useCallback(async () => {
+    setError(null)
+    try {
+      const [review, matchedResponse, alerts] = await Promise.all([
+        getReview(200),
+        getMatched(200),
+        getAlerts('open').catch(() => []),
+      ])
+      if (!mounted.current) return
+      setState((prev) => ({
+        ...prev,
+        open: review.items.map(toQueueItem),
+        buffered: [],
+      }))
+      const entries = matchedResponse.items.map(toMatchedEntry)
+      setMatched({
+        count: entries.length,
+        total: entries.reduce((sum, entry) => sum + entry.amount, 0),
+        entries,
+      })
+      setAlerts(alerts)
+    } catch (cause) {
+      if (!mounted.current) return
+      setError(messageOf(cause, 'Could not load the workbench queue'))
+    } finally {
+      if (mounted.current) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
   const decide = useCallback(
-    (itemId: string, kind: DecisionKind, allocations: Allocation[]): string => {
+    async (itemId: string, kind: DecisionKind, allocations: Allocation[]): Promise<string> => {
+      const item = state.open.find((row) => row.id === itemId)
+      if (!item) throw new Error('This item is no longer in the queue.')
+      const at = timeLabel(new Date().toISOString())
+      const cents = allocations.map((allocation) => ({
+        jobId: allocation.jobId,
+        amountCents: Math.round(allocation.amount * 100),
+      }))
+
+      try {
+        if (item.kind === 'time_entry') {
+          if (kind === 'dismissed') {
+            await dismissTimeEntry(item.id, 'Dismissed from the workbench')
+          } else if (kind === 'written_off') {
+            await writeOffTimeEntry(item.id, 'Written off from the workbench')
+          } else {
+            const jobId = cents[0]?.jobId
+            if (!jobId || cents.length !== 1) {
+              throw new Error('Labour entries can only be assigned to one job.')
+            }
+            await allocateTimeEntry(item.id, jobId)
+          }
+        } else if (item.status === 'duplicate') {
+          if (kind === 'dismissed' || kind === 'written_off') {
+            await confirmDuplicateCostRecord(item.id)
+          } else {
+            const jobId = cents[0]?.jobId
+            if (!jobId || cents.length !== 1) {
+              throw new Error('A duplicate can only be moved to one job.')
+            }
+            await rejectDuplicateCostRecord(item.id, {
+              jobId,
+              amountCents: cents[0].amountCents,
+            })
+          }
+        } else if (kind === 'dismissed') {
+          await dismissCostRecord(item.id, 'Dismissed from the workbench')
+        } else if (kind === 'written_off') {
+          await writeOffCostRecord(item.id, 'Written off from the workbench')
+        } else {
+          await allocateCostRecord(item.id, cents, 'Allocated from the workbench')
+        }
+      } catch (cause) {
+        await refresh()
+        throw new Error(messageOf(cause, 'Could not save this decision.'))
+      }
+
       resolutionSeq += 1
       const resolutionId = `res-${resolutionSeq}`
-      const item = read.queue.find((entry) => entry.id === itemId)
-      const primaryDuplicateJob =
-        item?.status === 'duplicate' && item.duplicateOf
-          ? read.findJob(item.duplicateOf.jobId)
-          : null
-      const duplicateConfirmOnly =
-        primaryDuplicateJob != null &&
-        allocations.length === 1 &&
-        read.findJob(allocations[0].jobId)?.uuid === primaryDuplicateJob.uuid
-      const duplicateConfirmed =
-        item?.status === 'duplicate' &&
-        (duplicateConfirmOnly || (kind === 'confirmed' && allocations.length === 0))
-      const effectiveKind: DecisionKind =
-        item?.status === 'duplicate' && (kind === 'dismissed' || duplicateConfirmed)
-          ? 'dismissed'
-          : kind
-      const effectiveAllocations =
-        effectiveKind === 'dismissed' || effectiveKind === 'written_off' ? [] : allocations
       setState((prev) => {
-        const index = prev.open.findIndex((i) => i.id === itemId)
-        if (index < 0) return prev
+        const index = prev.open.findIndex((row) => row.id === itemId)
         const resolution: Resolution = {
           id: resolutionId,
-          item: prev.open[index],
-          index,
-          kind: effectiveKind,
-          allocations: effectiveAllocations,
-          at: TODAY.nowLabel,
+          item,
+          index: index < 0 ? 0 : index,
+          kind,
+          allocations:
+            kind === 'dismissed' || kind === 'written_off' ? [] : allocations,
+          at,
         }
-        const openAfter = prev.open.filter((i) => i.id !== itemId)
-        // Arrivals wait behind the pill and enter only once a decision is finished.
-        const openNext = appendUnique(openAfter, prev.buffered)
         return {
           ...prev,
-          open: openNext,
-          buffered: [],
+          open: prev.open.filter((row) => row.id !== itemId),
           resolutions: [...prev.resolutions, resolution],
         }
       })
-
-      if (!item || !/^[0-9a-f-]{36}$/i.test(item.id)) return resolutionId
-
-      const restore = () => {
-        setState((prev) => {
-          const resolution = prev.resolutions.find((entry) => entry.id === resolutionId)
-          if (!resolution) return prev
-          const open = [...prev.open]
-          open.splice(Math.min(resolution.index, open.length), 0, resolution.item)
-          return {
-            ...prev,
-            open,
-            resolutions: prev.resolutions.filter((entry) => entry.id !== resolutionId),
-          }
-        })
-        pushToast('Could not save that decision — the item is back in the queue')
-      }
-
-      const send = async () => {
-        if (item.status === 'duplicate') {
-          if (kind === 'dismissed') {
-            await rejectDuplicate(item.id)
-          } else if (kind === 'confirmed' && allocations.length === 0) {
-            await confirmDuplicate(item.id)
-          } else {
-            const rows = allocations
-              .map((allocation) => {
-                const job = read.findJob(allocation.jobId)
-                return job ? { jobId: job.uuid, amountCents: Math.round(allocation.amount * 100) } : null
-              })
-              .filter((row): row is { jobId: string; amountCents: number } => row !== null)
-            if (rows.length !== 1) {
-              throw new Error('Reassign a duplicate to one job, or confirm it as a duplicate')
-            }
-            const primaryJob = item.duplicateOf ? read.findJob(item.duplicateOf.jobId) : null
-            if (primaryJob && primaryJob.uuid === rows[0].jobId) {
-              await confirmDuplicate(item.id)
-            } else {
-              await rejectDuplicate(item.id, rows[0].jobId, rows[0].amountCents)
-            }
-          }
-        } else if (kind === 'dismissed') {
-          if (item.kind === 'time_entry') {
-            await dismissTimeEntry(item.id, 'dismissed from the workbench')
-          } else {
-            await dismissCost(item.id, 'dismissed from the workbench')
-          }
-        } else if (kind === 'written_off') {
-          const reason = 'No job found — written off from the workbench'
-          if (item.kind === 'time_entry') await writeOffTimeEntry(item.id, reason)
-          else await writeOffCost(item.id, reason)
-        } else {
-          const rows = allocations
-            .map((allocation) => {
-              const job = read.findJob(allocation.jobId)
-              return job ? { jobId: job.uuid, amountCents: Math.round(allocation.amount * 100) } : null
-            })
-            .filter((row): row is { jobId: string; amountCents: number } => row !== null)
-          if (rows.length === 0) throw new Error('No job was selected')
-          if (item.kind === 'time_entry') {
-            await allocateTimeEntry(item.id, rows[0].jobId)
-          } else {
-            await allocateCost(item.id, rows)
-          }
-        }
-        await read.refresh()
-      }
-
-      void send().catch(restore)
+      await refresh()
       return resolutionId
     },
-    [pushToast, read],
+    [state.open, refresh],
   )
 
   const undo = useCallback(() => {
-    setState((prev) => {
-      const last = prev.resolutions[prev.resolutions.length - 1]
-      if (!last) return prev
-      const open = [...prev.open]
-      const at = Math.min(last.index, open.length)
-      open.splice(at, 0, last.item)
-      return { ...prev, open, resolutions: prev.resolutions.slice(0, -1) }
-    })
-  }, [])
+    pushToast('Live decisions cannot be undone here. Correct the job from its dossier.')
+  }, [pushToast])
 
   const setWhy = useCallback((resolutionId: string, why: string) => {
     setState((prev) => ({
       ...prev,
-      resolutions: prev.resolutions.map((r) => (r.id === resolutionId ? { ...r, why } : r)),
+      resolutions: prev.resolutions.map((row) =>
+        row.id === resolutionId ? { ...row, why } : row,
+      ),
     }))
   }, [])
 
   const flushBuffer = useCallback(() => {
-    setState((prev) => {
-      if (prev.buffered.length === 0) return prev
-      return { ...prev, open: appendUnique(prev.open, prev.buffered), buffered: [] }
-    })
+    setState((prev) =>
+      prev.buffered.length === 0
+        ? prev
+        : { ...prev, open: [...prev.open, ...prev.buffered], buffered: [] },
+    )
   }, [])
 
   const correctField = useCallback(
-    (itemId: string, field: 'vendor' | 'amount' | 'date', value: string) => {
-      const target = read.queue.find((i) => i.id === itemId)
-      if (!target) return
+    async (
+      itemId: string,
+      field: 'vendor' | 'amount' | 'date',
+      value: string,
+    ): Promise<boolean> => {
+      const target = state.open.find((row) => row.id === itemId)
+      if (!target) return false
       if (target.kind === 'time_entry') {
-        pushToast('Labour entries are corrected in Jobber — this queue only places them')
-        return
+        pushToast('Labour entries cannot be corrected here.')
+        return false
       }
-
-      const from = target.fields[field]
       const next = value.trim()
-      if (!next || next === from) return
+      if (!next || next === target.fields[field]) return false
 
-      let amount: number | null = null
-      if (field === 'amount') {
-        amount = Number(next.replace(/[$,\s]/g, ''))
-        if (!Number.isFinite(amount) || amount <= 0) return
+      const patch: { vendor?: string; amountCents?: number; incurredOn?: string } = {}
+      let to = next
+      if (field === 'vendor') {
+        patch.vendor = next
+      } else if (field === 'amount') {
+        const parsed = Number(next.replace(/[$,\s]/g, ''))
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          pushToast('Enter a positive amount.')
+          return false
+        }
+        patch.amountCents = Math.round(parsed * 100)
+        to = parsed.toFixed(2)
+      } else {
+        const iso = isoDate(next)
+        if (!iso) {
+          pushToast('Enter a date like 17 Dec or 2026-12-17.')
+          return false
+        }
+        patch.incurredOn = iso
+        to = shortDate(iso)
       }
-      const incurredOn = field === 'date' ? isoFromInput(next) : null
-      if (field === 'date' && !incurredOn) {
-        pushToast('Use a real date, for example 26 Dec or 2026-12-26')
-        return
+
+      try {
+        await correctCostRecord(itemId, patch)
+      } catch (cause) {
+        pushToast(messageOf(cause, 'Could not save that correction.'))
+        return false
       }
 
       correctionSeq += 1
-      const correctionId = `cor-${correctionSeq}`
       setState((prev) => ({
         ...prev,
-        open: prev.open.map((item) => {
-          if (item.id !== itemId) return item
-          if (field === 'amount' && amount !== null) {
-            return {
-              ...item,
-              amount: Math.round(amount * 100) / 100,
-              fields: { ...item.fields, amount: amount.toFixed(2) },
-            }
-          }
-          const fields = { ...item.fields, [field]: next }
+        open: prev.open.map((row) => {
+          if (row.id !== itemId) return row
+          const fields = { ...row.fields, [field]: to }
           return {
-            ...item,
+            ...row,
             fields,
-            ...(field === 'vendor' ? { vendor: next } : {}),
-            ...(field === 'date' ? { dateLabel: next, incurredOn: incurredOn ?? undefined } : {}),
+            ...(field === 'vendor' ? { vendor: to } : {}),
+            ...(field === 'amount' ? { amount: Number(to) } : {}),
+            ...(field === 'date' && patch.incurredOn ? { dateLabel: dateOnlyLabel(patch.incurredOn) } : {}),
           }
         }),
         corrections: [
           ...prev.corrections,
           {
-            id: correctionId,
+            id: `cor-${correctionSeq}`,
             itemId,
             field,
-            from,
-            to: field === 'amount' && amount !== null ? amount.toFixed(2) : next,
-            at: TODAY.nowLabel,
+            from: target.fields[field],
+            to,
+            at: timeLabel(new Date().toISOString()),
           },
         ],
       }))
-
-      if (!/^[0-9a-f-]{36}$/i.test(target.id)) {
-        pushToast(`Corrected ${field} — audited`)
-        return
-      }
-      const payload: CostCorrectionInput =
-        field === 'vendor'
-          ? { vendor: next }
-          : field === 'amount' && amount !== null
-            ? { amountCents: Math.round(amount * 100) }
-            : { incurredOn: incurredOn as string }
-
-      void correctCost(target.id, payload)
-        .then(async () => {
-          pushToast(`Corrected ${field} — audited`)
-          await read.refresh()
-        })
-        .catch((cause: unknown) => {
-          setState((prev) => ({
-            ...prev,
-            open: prev.open.map((item) =>
-              item.id === itemId
-                ? {
-                    ...item,
-                    vendor: target.vendor,
-                    amount: target.amount,
-                    dateLabel: target.dateLabel,
-                    incurredOn: target.incurredOn,
-                    fields: target.fields,
-                  }
-                : item,
-            ),
-            corrections: prev.corrections.filter((correction) => correction.id !== correctionId),
-          }))
-          pushToast(cause instanceof ApiError ? cause.message : 'Could not save that correction')
-        })
+      return true
     },
-    [pushToast, read],
+    [state.open, pushToast],
+  )
+
+  const nudgeItem = useCallback(
+    async (itemId: string) => {
+      try {
+        await nudgeCostRecord(itemId)
+        pushToast('Reminder sent — one per day, inside quiet hours.')
+      } catch (cause) {
+        pushToast(messageOf(cause, 'Could not send the reminder.'))
+      }
+    },
+    [pushToast],
   )
 
   const snoozeNotification = useCallback((id: string) => {
-    setState((prev) => (prev.snoozed.includes(id) ? prev : { ...prev, snoozed: [...prev.snoozed, id] }))
+    setState((prev) =>
+      prev.snoozed.includes(id)
+        ? prev
+        : { ...prev, snoozed: [...prev.snoozed, id] },
+    )
   }, [])
 
   const raiseChangeOrder = useCallback((id: string) => {
     setState((prev) =>
-      prev.changeOrders.includes(id) ? prev : { ...prev, changeOrders: [...prev.changeOrders, id] },
+      prev.changeOrders.includes(id)
+        ? prev
+        : { ...prev, changeOrders: [...prev.changeOrders, id] },
     )
   }, [])
 
-  const sendBatch = useCallback(async (): Promise<SendBatchResult> => {
-    if (DATA_SOURCE === 'mock') {
-      const batchId = 'QBO-MOCK'
-      setState((prev) => ({ ...prev, batchSentAt: TODAY.nowLabel, batchId }))
-      return { ok: true, batchId, message: `Batch ${batchId} recorded in mock mode.` }
-    }
-    try {
-      const result = await sendQuickBooksBatch()
-      if (!result.batchId) {
-        return {
-          ok: false,
-          batchId: null,
-          message:
-            result.approved === 0
-              ? 'No matched costs are eligible for QuickBooks right now.'
-              : 'QuickBooks did not create a batch.',
-        }
-      }
-      const batch = result.batch
-      if (batch && batch.status === 'needs_attention') {
-        setState((prev) => ({ ...prev, batchId: result.batchId, batchSentAt: null }))
-        return {
-          ok: false,
-          batchId: result.batchId,
-          message: `Batch ${result.batchId} needs attention: ${batch.failed + batch.needsManual} entr${
-            batch.failed + batch.needsManual === 1 ? 'y' : 'ies'
-          } not written.`,
-        }
-      }
-      setState((prev) => ({
-        ...prev,
-        batchId: result.batchId,
-        batchSentAt: TODAY.nowLabel,
-      }))
-      return {
-        ok: true,
-        batchId: result.batchId,
-        message: `Batch ${result.batchId} sent to QuickBooks · ${batch?.succeeded ?? result.approved} entries.`,
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        batchId: null,
-        message: error instanceof ApiError ? error.message : 'Could not send the batch to QuickBooks.',
-      }
-    }
+  const sendBatch = useCallback(() => {
+    setState((prev) => ({ ...prev, batchSentAt: timeLabel(new Date().toISOString()) }))
   }, [])
 
   const recallBatch = useCallback(() => {
-    setState((prev) => ({ ...prev, batchSentAt: null, batchId: null }))
+    setState((prev) => ({ ...prev, batchSentAt: null }))
   }, [])
 
-  const addOwnerFlag = useCallback(
-    async (jobId: string, text: string): Promise<boolean> => {
-      const trimmed = text.trim()
-      if (!trimmed) return false
-      const target = read.findJob(jobId)
-      const optimistic: OwnerFlag = {
-        id: `flag-${Date.now()}`,
-        jobId,
-        text: trimmed,
-        at: TODAY.nowLabel,
-        pending: true,
-      }
-      setState((prev) => ({ ...prev, ownerFlags: [...prev.ownerFlags, optimistic] }))
-
-      if (!target || !/^[0-9a-f-]{36}$/i.test(target.uuid)) {
-        setState((prev) => ({
-          ...prev,
-          ownerFlags: prev.ownerFlags.map((flag) =>
-            flag.id === optimistic.id ? { ...flag, pending: false } : flag,
-          ),
-        }))
-        pushToast(`Flagged for the office · ${jobId}`)
-        return true
-      }
-
-      try {
-        const saved = await addOwnerFlagRequest(target.uuid, trimmed)
-        setState((prev) => ({
-          ...prev,
-          ownerFlags: prev.ownerFlags.map((flag) =>
-            flag.id === optimistic.id ? { ...saved, jobId, pending: false } : flag,
-          ),
-        }))
-        await read.refresh()
-        pushToast(`Flagged for the office · ${jobId}`)
-        return true
-      } catch (cause: unknown) {
-        setState((prev) => ({
-          ...prev,
-          ownerFlags: prev.ownerFlags.filter((flag) => flag.id !== optimistic.id),
-        }))
-        pushToast(cause instanceof ApiError ? cause.message : 'Could not save that flag')
-        return false
-      }
-    },
-    [pushToast, read],
-  )
-
-  const nudge = useCallback(
-    async (itemId: string) => {
-      const item = read.queue.find((entry) => entry.id === itemId)
-      if (!item) return
-      try {
-        const sent: OutboundMessage = await nudgeCost(item.id)
-        await read.refresh()
-        if (sent.delivery === 'sent') {
-          pushToast(`Nudge sent to ${item.waitingOn?.name ?? 'the worker'}`)
-        } else if (sent.delivery === 'logged') {
-          pushToast(`Nudge logged for ${item.waitingOn?.name ?? 'the worker'} — the channel is not configured`)
-        } else {
-          pushToast(`Nudge saved but delivery failed${sent.error ? `: ${sent.error}` : ''}`)
-        }
-      } catch (cause) {
-        pushToast(cause instanceof ApiError ? cause.message : 'Could not send that nudge')
-      }
-    },
-    [pushToast, read],
-  )
-
-  const setJobLabel = useCallback((jobId: string, label: JobLabel) => {
-    setState((prev) => ({ ...prev, jobLabels: { ...prev.jobLabels, [jobId]: label } }))
-  }, [])
+  const ledgers = useMemo<Record<string, JobLedger>>(() => {
+    const out: Record<string, JobLedger> = {}
+    for (const job of jobs) {
+      const entry = { ...ledgerFor(job), job }
+      const key = job.uuid ?? job.id
+      out[key] = entry
+      out[job.id] = entry
+      if (job.reference) out[job.reference] = entry
+    }
+    return out
+  }, [jobs])
 
   const value = useMemo<QueueContextValue>(() => {
-    const atRisk = state.open.reduce((s, i) => s + i.amount, 0)
+    const atRisk = state.open.reduce((sum, item) => sum + item.amount, 0)
     const strongItems = state.open.filter(isStrong)
-    const ledgers: Record<string, JobLedger> = {}
-    for (const job of read.jobs) {
-      const ledger = buildLedger(job, state.open, state.resolutions)
-      ledgers[job.id] = ledger
-      ledgers[job.uuid] = ledger
-    }
-
-    const matchedEntries: MatchedEntry[] = [
-      ...read.matched.entries,
-      ...state.resolutions
-        .filter((r) => r.kind !== 'dismissed' && r.kind !== 'written_off' && r.allocations.length > 0)
-        .map((r) => ({
-          id: r.id,
-          vendor: r.item.vendor,
-          amount: r.item.amount,
-          jobId: r.allocations.length > 1 ? r.allocations.map((a) => a.jobId).join(' + ') : r.allocations[0].jobId,
-          channel: r.item.source === 'qbo' ? ('qbo' as const) : ('whatsapp' as const),
-          dayLabel: 'Today',
-        })),
-    ]
-
+    const visibleAlerts = alerts.filter((alert) => !state.snoozed.includes(alert.id))
     return {
       state,
       openCount: state.open.length,
@@ -685,47 +547,44 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       strongItems,
       ledgers,
       ledger: (jobId: string) => ledgers[jobId],
-      matched: {
-        count: read.matched.count + (matchedEntries.length - read.matched.entries.length),
-        total: matchedEntries.reduce((s, e) => s + e.amount, 0),
-        entries: matchedEntries,
-      },
-      batchId: state.batchId,
-      notificationsOpen: read.notifications.filter((n) => !state.snoozed.includes(n.id)).length,
+      matched,
+      alerts,
+      notificationsOpen: visibleAlerts.length,
+      loading,
+      error,
+      refresh,
       decide,
       undo,
       setWhy,
       flushBuffer,
       correctField,
+      nudgeItem,
       snoozeNotification,
       raiseChangeOrder,
       sendBatch,
       recallBatch,
-      addOwnerFlag,
-      nudge,
-      jobLabels: state.jobLabels,
-      setJobLabel,
       toast,
       pushToast,
       clearToast,
     }
   }, [
     state,
-    read.jobs,
-    read.matched,
-    read.notifications,
+    ledgers,
+    matched,
+    alerts,
+    loading,
+    error,
+    refresh,
     decide,
     undo,
     setWhy,
     flushBuffer,
     correctField,
+    nudgeItem,
     snoozeNotification,
     raiseChangeOrder,
     sendBatch,
     recallBatch,
-    addOwnerFlag,
-    nudge,
-    setJobLabel,
     toast,
     pushToast,
     clearToast,

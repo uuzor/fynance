@@ -1,14 +1,13 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, TriangleAlert } from 'lucide-react'
-import { CLOSE_DAY_EXTRAS, timeAgo, usd } from '@/lib/data'
-import { useReadData } from '@/lib/read-data'
-import { getJob } from '@/lib/api'
+import { timeAgo, usd } from '@/lib/data'
+import { getTodayFloor, type ApiTodayChangeOrder } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { useQueue } from '../queue-store'
-import { JobLabelEditor } from './job-label-editor'
+import { useJobs } from '@/lib/jobs-store'
+import { initialsOf, minutesAgo } from '@/lib/adapters/common'
 import {
   AsOf,
   Avatar,
@@ -37,43 +36,46 @@ export function JobDossier({
   variant?: 'page' | 'sheet'
 }) {
   const embedded = variant === 'sheet'
-  const { ledger: getLedger, state, setJobLabel } = useQueue()
-  const { findJob, findWorker, loadJobDetail, source } = useReadData()
+  const { findJob, ensureJob, ledger: toLedger, ownerFlags: allOwnerFlags } = useJobs()
   const job = findJob(jobId)
-  const ledger = job ? getLedger(job.uuid) : undefined
-  const jobUuid = job?.uuid
+  const ledger = job ? toLedger(job) : undefined
+  const [extras, setExtras] = useState<ApiTodayChangeOrder[]>([])
 
   useEffect(() => {
+    void ensureJob(jobId)
+  }, [ensureJob, jobId])
+
+  useEffect(() => {
+    const jobUuid = job?.uuid
     if (!jobUuid) return
-    void loadJobDetail(jobUuid)
-  }, [jobUuid, loadJobDetail])
-
-  useEffect(() => {
-    if (!job || source === 'mock' || state.jobLabels[job.id]) return
-    let cancelled = false
-    getJob(job.uuid)
-      .then(({ job: row }) => {
-        if (cancelled) return
-        setJobLabel(job.id, { displayName: row.display_name, reference: row.reference, label: row.label })
+    let active = true
+    getTodayFloor()
+      .then((floor) => {
+        if (active) {
+          setExtras(
+            floor.changeOrders.filter(
+              (order) => order.jobId === jobUuid && ['draft', 'sent'].includes(order.status),
+            ),
+          )
+        }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (active) setExtras([])
+      })
     return () => {
-      cancelled = true
+      active = false
     }
-  }, [job, setJobLabel, source, state.jobLabels])
+  }, [job?.uuid])
 
   if (!job || !ledger) return null
 
-  const label = state.jobLabels[job.id]
-  const displayName = label?.displayName ?? label?.label ?? job.name
-  const reference = label?.reference ?? job.reference
-  const showVariance = job.status === 'Closed' || ledger.known + ledger.unknown >= job.estimate * 0.9
+  const showVariance =
+    job.status === 'Closed' || ledger.known + ledger.unknown >= job.estimate * 0.9
   const variance = ledger.variance
   const projected = ledger.projectedVariance
-  const projPct = (projected / job.estimate) * 100
+  const projPct = job.estimate > 0 ? (projected / job.estimate) * 100 : 0
   const timeline = [...job.timeline].sort((a, b) => a.minutesAgo - b.minutesAgo)
-  const extras = CLOSE_DAY_EXTRAS.filter((e) => e.jobId === job.id)
-  const ownerFlags = state.ownerFlags.filter((f) => f.jobId === job.id)
+  const ownerFlags = allOwnerFlags.filter((f) => f.jobId === job.uuid)
   const card = cn('surface', embedded ? 'rounded-[14px] p-4' : 'rounded-[16px] p-5')
 
   const flagList =
@@ -237,11 +239,11 @@ export function JobDossier({
           {job.crewOnSite.length > 0 ? (
             <ul className="hair-t mt-3.5 space-y-2.5 pt-3">
               {job.crewOnSite.map((c) => {
-                const w = findWorker(c.workerId)
+                const name = c.name ?? 'Crew member'
                 return (
                   <li key={c.workerId} className="flex items-center gap-2.5">
-                    <Avatar initials={w?.initials ?? '—'} className="size-[28px]" />
-                    <span className="min-w-0 flex-1 truncate text-sm text-chalk">{w?.name ?? 'Crew'}</span>
+                    <Avatar initials={c.initials ?? initialsOf(name)} className="size-[28px]" />
+                    <span className="min-w-0 flex-1 truncate text-sm text-chalk">{name}</span>
                     <span className="num shrink-0 text-sm text-snow">{minutesLabel(c.minutes)}</span>
                     <span
                       className={cn(
@@ -263,10 +265,13 @@ export function JobDossier({
               {extras.map((e) => (
                 <div key={e.id} className="mt-1.5 flex items-start justify-between gap-2 text-sm">
                   <span className="text-chalk">
-                    {e.title}
-                    <span className="block text-2xs text-fog">{e.detail}</span>
+                    {e.description ?? 'Change order'}
+                    <span className="block text-2xs text-fog">
+                      {e.number ? `${e.number} · ` : ''}
+                      {e.status}
+                    </span>
                   </span>
-                  <span className="num shrink-0 text-chalk">est {usd(e.estimate).replace('.00', '')}</span>
+                  <span className="num shrink-0 text-chalk">{usd(e.amountCents / 100).replace('.00', '')}</span>
                 </div>
               ))}
               <Link href="/app/today?tab=close-day" className="focus-ring mt-2 inline-block rounded-[6px] text-2xs text-arc hover:underline">
@@ -279,66 +284,14 @@ export function JobDossier({
             <ul className="hair mt-3.5 space-y-1 rounded-[12px] bg-soft-2 px-3 py-2.5 text-2xs">
               {ownerFlags.map((f) => (
                 <li key={f.id} className="text-chalk">
-                  <span className="num mr-1.5 text-steel">{f.at}</span>
-                  Flagged by Gabe: {f.text}
+                  <span className="num mr-1.5 text-steel">{timeAgo(minutesAgo(f.at))}</span>
+                  Flagged by {f.author ?? 'the owner'}: {f.text}
                 </li>
               ))}
             </ul>
           ) : null}
         </section>
       </div>
-
-      {/* Estimate */}
-      <section className={cn(card, 'mt-3')} aria-label="Estimate">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <Eyebrow>Estimate</Eyebrow>
-          <span className="num text-2xs text-steel">
-            {job.estimateLines.length > 0
-              ? `${job.estimateLines.length} line${job.estimateLines.length === 1 ? '' : 's'} from Jobber`
-              : 'from Jobber'}
-          </span>
-        </div>
-        {job.estimateLines.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="eyebrow border-b border-line-2 text-steel">
-                  <th className="pb-2 pr-3 font-medium">Type</th>
-                  <th className="pb-2 pr-3 font-medium">Line</th>
-                  <th className="pb-2 pr-3 text-right font-medium">Qty</th>
-                  <th className="pb-2 text-right font-medium">Budget</th>
-                </tr>
-              </thead>
-              <tbody>
-                {job.estimateLines.map((line) => (
-                  <tr key={line.id} className="border-b border-line-2/60 last:border-0">
-                    <td className="py-2 pr-3 text-xs text-fog">
-                      {line.kind === 'labour' ? 'Labour' : line.kind === 'material' ? 'Material' : 'Other'}
-                    </td>
-                    <td className="py-2 pr-3 text-chalk">{line.description}</td>
-                    <td className="num py-2 pr-3 text-right text-fog">{line.quantity ?? '—'}</td>
-                    <td className="num py-2 text-right text-snow">{usd(line.total)}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="hair-t text-sm">
-                  <td className="pt-2 pr-3 text-fog" colSpan={3}>Material budget</td>
-                  <td className="num pt-2 text-right text-chalk">{usd(ledger.materialBudget)}</td>
-                </tr>
-                <tr className="text-sm">
-                  <td className="pt-1 pr-3 text-fog" colSpan={3}>Labour budget</td>
-                  <td className="num pt-1 text-right text-chalk">{usd(ledger.labourBudget)}</td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        ) : (
-          <p className="text-sm text-fog">
-            No estimate lines synced yet. The budget uses the job total until a quote with line items is synced from Jobber.
-          </p>
-        )}
-      </section>
 
       {/* Costs */}
       <section
@@ -486,13 +439,13 @@ export function JobDossier({
         <div className="min-w-0">
           <Eyebrow>Job dossier</Eyebrow>
           <h1 className="mt-1 text-3xl leading-[1.08] font-normal tracking-[-0.03em] text-snow sm:text-5xl">
-            {reference || job.id} · {displayName}
+            {job.id} · {job.name}
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-fog">
             <span className="text-chalk">{job.status}</span>
             <span aria-hidden>·</span>
             <span>{job.statusNote}</span>
-            <JobberChip note="synced 12s ago" />
+            {job.sourceProvider === 'jobber' ? <JobberChip note="synced" /> : null}
             <span aria-hidden className="text-steel">
               ·
             </span>
@@ -501,10 +454,13 @@ export function JobDossier({
             </span>
           </div>
         </div>
-        <OpenInJobber jobId={job.reference || job.id} className="hair h-[44px] rounded-[12px] px-3 text-sm" />
+        {job.sourceProvider === 'jobber' && job.sourceExternalId ? (
+          <OpenInJobber
+            jobId={job.sourceExternalId}
+            className="hair h-[44px] rounded-[12px] px-3 text-sm"
+          />
+        ) : null}
       </header>
-
-      <JobLabelEditor job={job} displayName={displayName} reference={reference} />
 
       {body}
     </div>

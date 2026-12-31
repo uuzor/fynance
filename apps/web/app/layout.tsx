@@ -3,7 +3,7 @@ import type { Metadata, Viewport } from 'next'
 import { Inter, Inter_Tight } from 'next/font/google'
 import './globals.css'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { AuthProvider } from '@/lib/auth-context'
+import { AuthProvider } from '@/components/auth/auth-provider'
 
 const inter = Inter({
   subsets: ['latin'],
@@ -26,13 +26,13 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  colorScheme: 'dark light',
-  themeColor: '#0b0c0e',
+  colorScheme: 'light dark',
+  themeColor: '#ffffff',
   width: 'device-width',
   initialScale: 1,
 }
 
-const THEME_BOOTSTRAP = `try{if(localStorage.getItem('jobos-theme')==='light'){var r=document.documentElement;r.classList.add('light');r.classList.remove('dark');r.style.colorScheme='light';}}catch(e){}`
+const THEME_BOOTSTRAP = `try{if(localStorage.getItem('jobos-theme')==='dark'){var r=document.documentElement;r.classList.add('dark');r.classList.remove('light');r.style.colorScheme='dark';}}catch(e){}`
 
 export default function RootLayout({
   children,
@@ -43,7 +43,8 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`dark bg-void ${inter.variable} ${display.variable}`}
+      data-scroll-behavior="smooth"
+      className={`light bg-void ${inter.variable} ${display.variable}`}
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />

@@ -13,8 +13,8 @@ function emit() {
 }
 
 export function readTheme(): Theme {
-  if (typeof document === 'undefined') return 'dark'
-  return document.documentElement.classList.contains('light') ? 'light' : 'dark'
+  if (typeof document === 'undefined') return 'light'
+  return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
 }
 
 function apply(theme: Theme) {
@@ -23,7 +23,7 @@ function apply(theme: Theme) {
   root.classList.toggle('dark', theme === 'dark')
   root.style.colorScheme = theme
   const meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) meta.setAttribute('content', theme === 'light' ? '#eceef1' : '#0b0c0e')
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#0b0c0e' : '#ffffff')
 }
 
 export function setTheme(theme: Theme) {
@@ -55,5 +55,5 @@ function subscribe(listener: () => void) {
 }
 
 export function useTheme(): Theme {
-  return useSyncExternalStore(subscribe, readTheme, () => 'dark')
+  return useSyncExternalStore(subscribe, readTheme, () => 'light')
 }

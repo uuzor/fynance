@@ -14,7 +14,7 @@ import {
 import type { Response } from 'express';
 import { optionalEnv } from '../../config/env.js';
 import { ConnectionsService } from '../../connections/connections.service.js';
-import { OrgGuard, OrgId } from '../../tenancy/org-context.js';
+import { OrgGuard, OrgId, Roles } from '../../tenancy/org-context.js';
 import { JobberClient } from './jobber.client.js';
 
 function withStatus(path: string, status: string): string {
@@ -32,7 +32,11 @@ export class JobberController {
 
   @Post('connections/jobber/authorize')
   @UseGuards(OrgGuard)
-  authorize(@OrgId() orgId: string, @Body() body: { returnTo?: unknown } | undefined) {
+  @Roles('owner', 'office')
+  authorize(
+    @OrgId() orgId: string,
+    @Body() body: { returnTo?: unknown } | undefined,
+  ) {
     return this.connections.createAuthorization(orgId, body?.returnTo);
   }
 
@@ -44,6 +48,7 @@ export class JobberController {
 
   @Delete('connections/:id')
   @UseGuards(OrgGuard)
+  @Roles('owner', 'office')
   @HttpCode(204)
   async revoke(@OrgId() orgId: string, @Param('id') connectionId: string) {
     await this.connections.revoke(orgId, connectionId);
@@ -51,6 +56,7 @@ export class JobberController {
 
   @Post('connections/:id/probe')
   @UseGuards(OrgGuard)
+  @Roles('owner', 'office')
   probe(@OrgId() orgId: string, @Param('id') connectionId: string) {
     return this.jobber.probe(orgId, connectionId);
   }
@@ -71,8 +77,10 @@ export class JobberController {
     }
 
     try {
-      const result = await this.connections.completeAuthorization(code, state, (token) =>
-        this.jobber.fetchAccount(token),
+      const result = await this.connections.completeAuthorization(
+        code,
+        state,
+        (token) => this.jobber.fetchAccount(token),
       );
       response.redirect(`${target}${withStatus(result.returnTo, 'connected')}`);
     } catch (failure) {

@@ -1,19 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelsService } from '../channels/channels.service.js';
-import type { DbService } from '../db/db.service.js';
-import { WorkersService } from './workers.service.js';
+import type { ConvexService } from '../db/convex.service.js';
+import { WorkersService, type InviteChannel } from './workers.service.js';
 
 const ORG_ID = 'f1a2b3c4-0000-4000-8000-000000000001';
 const WORKER_ID = 'f1a2b3c4-0000-4000-8000-000000000501';
 
-function asString(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return '';
+interface FakeWorker {
+  id: string;
+  name: string;
+  phone: string;
+  channel: InviteChannel;
 }
 
-function fakeDb(options: { duplicatePhone?: boolean; settings?: Partial<{ org_name: string; default_channel: 'sms' | 'whatsapp'; sms_enabled: boolean; whatsapp_enabled: boolean }> } = {}) {
-  const workers = new Map<string, { id: string; name: string; phone: string; channel: string }>();
+function fakeConvex(
+  options: {
+    duplicatePhone?: boolean;
+    settings?: Partial<{
+      org_name: string;
+      default_channel: InviteChannel;
+      sms_enabled: boolean;
+      whatsapp_enabled: boolean;
+    }>;
+  } = {},
+) {
+  const workers = new Map<string, FakeWorker>();
   if (options.duplicatePhone) {
     workers.set('+15125550999', {
       id: WORKER_ID,
@@ -24,76 +35,92 @@ function fakeDb(options: { duplicatePhone?: boolean; settings?: Partial<{ org_na
   }
   const settings = {
     org_name: 'G&M Outdoor',
-    default_channel: 'sms' as const,
+    default_channel: 'sms' as InviteChannel,
     sms_enabled: true,
     whatsapp_enabled: true,
     ...options.settings,
   };
   let sequence = 0;
+  const calls: Array<{ path: string; args: Record<string, unknown> }> = [];
 
-  const handler = async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('from worker where phone_e164 = $1')) {
-      const phone = asString(params[0]);
-      const found = [...workers.values()].find((entry) => entry.phone === phone);
-      return { rows: found ? [{ id: found.id }] : [], rowCount: found ? 1 : 0 };
-    }
-    if (sql.includes('select o.name as org_name')) {
-      return { rows: [settings], rowCount: 1 };
-    }
-    if (sql.includes('insert into worker')) {
-      const id = `f1a2b3c4-0000-4000-8000-0000000005${String(++sequence).padStart(2, '0')}`;
-      const phone = asString(params[3]);
-      if ([...workers.values()].some((entry) => entry.phone === phone)) {
-        const error = new Error('duplicate phone') as Error & { code?: string };
-        error.code = '23505';
-        throw error;
-      }
-      const worker = {
-        id,
-        name: asString(params[2]),
-        phone,
-        channel: asString(params[4]) || 'sms',
-      };
-      workers.set(phone, worker);
-      return { rows: [{ id }], rowCount: 1 };
-    }
-    if (sql.includes('select w.id, w.display_name, w.phone_e164, o.name as org_name')) {
-      const worker = [...workers.values()].find((entry) => entry.id === asString(params[0]));
-      if (!worker) return { rows: [], rowCount: 0 };
+  const query = async (path: string, args: Record<string, unknown>) => {
+    calls.push({ path, args });
+    if (path === 'workers:resendTarget') {
+      const worker = [...workers.values()].find(
+        (entry) => entry.id === args.workerId,
+      );
+      if (!worker) return null;
       return {
-        rows: [
-          {
-            id: worker.id,
-            display_name: worker.name,
-            phone_e164: worker.phone === 'no-phone' ? null : worker.phone,
-            org_name: settings.org_name,
-          },
-        ],
-        rowCount: 1,
+        id: worker.id,
+        display_name: worker.name,
+        phone_e164: worker.phone === 'no-phone' ? null : worker.phone,
+        org_name: settings.org_name,
       };
     }
-    if (sql.includes('update org_onboarding') || sql.includes('from org_onboarding')) {
-      return { rows: [], rowCount: 0 };
-    }
-    return { rows: [], rowCount: 0 };
+    if (path === 'workers:list') return [];
+    throw new Error(`unexpected query: ${path}`);
   };
 
-  const client = { query: handler };
-  const db = {
-    query: handler,
-    withOrg: async (_orgId: string, fn: (c: typeof client) => Promise<unknown>) => fn(client),
+  const mutation = async (path: string, args: Record<string, unknown>) => {
+    calls.push({ path, args });
+    if (path !== 'workers:createManual')
+      throw new Error(`unexpected mutation: ${path}`);
+    const phone = String(args.phone);
+    if ([...workers.values()].some((entry) => entry.phone === phone)) {
+      throw new Error('A worker with this phone number already exists');
+    }
+    let channel: InviteChannel =
+      (args.requestedChannel as InviteChannel | null) ??
+      settings.default_channel;
+    if (
+      channel === 'sms' &&
+      !settings.sms_enabled &&
+      settings.whatsapp_enabled
+    ) {
+      channel = 'whatsapp';
+    }
+    if (
+      channel === 'whatsapp' &&
+      !settings.whatsapp_enabled &&
+      settings.sms_enabled
+    ) {
+      channel = 'sms';
+    }
+    const id = `f1a2b3c4-0000-4000-8000-0000000005${String(++sequence).padStart(2, '0')}`;
+    workers.set(phone, { id, name: String(args.name), phone, channel });
+    return { id, channel, orgName: settings.org_name };
   };
-  return { db: db as unknown as DbService, workers };
+
+  return {
+    convex: { query, mutation } as unknown as ConvexService,
+    workers,
+    calls,
+  };
 }
 
-function fakeChannels(overrides: Partial<{ sendToWorker: (orgId: string, workerId: string, body: string, options?: { channel?: 'sms' | 'whatsapp' }) => Promise<unknown> }> = {}) {
+function fakeChannels(
+  overrides: Partial<{
+    sendToWorker: (
+      orgId: string,
+      workerId: string,
+      body: string,
+      options?: { channel?: InviteChannel },
+    ) => Promise<unknown>;
+  }> = {},
+) {
   const sendToWorker = vi.fn(
     overrides.sendToWorker ??
-      (async (_orgId: string, workerId: string, body: string, options?: { channel?: 'sms' | 'whatsapp' }) => ({
+      (async (
+        _orgId: string,
+        workerId: string,
+        body: string,
+        options?: { channel?: InviteChannel },
+      ) => ({
         id: 'msg-1',
         workerId,
         channel: options?.channel ?? 'sms',
         delivery: 'sent' as const,
+        fallbackReason: null,
         body,
         at: '2026-01-01T00:00:00.000Z',
         error: null,
@@ -111,9 +138,9 @@ describe('WorkersService invites', () => {
   });
 
   it('adds a manual worker with an E.164 phone and sends an invite', async () => {
-    const { db, workers } = fakeDb();
+    const { convex, workers, calls } = fakeConvex();
     const { channels, sendToWorker } = fakeChannels();
-    const service = new WorkersService(db, channels);
+    const service = new WorkersService(convex, channels);
     const result = await service.invite(ORG_ID, {
       name: '  Hank Morales ',
       phone: '(512) 555-0126',
@@ -128,6 +155,15 @@ describe('WorkersService invites', () => {
     expect(result.invite?.delivery).toBe('sent');
     expect(result.inviteError).toBeNull();
     expect(workers.get('+15125550126')?.name).toBe('Hank Morales');
+    expect(calls[0]).toEqual({
+      path: 'workers:createManual',
+      args: {
+        orgId: ORG_ID,
+        name: 'Hank Morales',
+        phone: '+15125550126',
+        requestedChannel: 'whatsapp',
+      },
+    });
     expect(sendToWorker).toHaveBeenCalledOnce();
     const [orgId, workerId, body, options] = sendToWorker.mock.calls[0];
     expect(orgId).toBe(ORG_ID);
@@ -137,34 +173,67 @@ describe('WorkersService invites', () => {
     expect(options).toEqual({ channel: 'whatsapp' });
   });
 
-  it('uses the org default channel and falls back when the requested one is disabled', async () => {
-    const { db } = fakeDb({
-      settings: { default_channel: 'sms', sms_enabled: false, whatsapp_enabled: true },
+  it('uses the channel Convex resolved from org settings', async () => {
+    const { convex } = fakeConvex({
+      settings: {
+        default_channel: 'sms',
+        sms_enabled: false,
+        whatsapp_enabled: true,
+      },
     });
-    const { channels } = fakeChannels();
-    const service = new WorkersService(db, channels);
+    const { channels, sendToWorker } = fakeChannels();
+    const service = new WorkersService(convex, channels);
     const result = await service.invite(ORG_ID, {
       name: 'Theo Park',
       phone: '5125550134',
     });
     expect(result.worker.channel).toBe('whatsapp');
+    expect(sendToWorker.mock.calls[0][3]).toEqual({ channel: 'whatsapp' });
+  });
+
+  it('reports when the invite falls back to the other channel', async () => {
+    const { convex } = fakeConvex();
+    const { channels } = fakeChannels({
+      sendToWorker: async (_orgId, workerId, body) => ({
+        id: 'msg-2',
+        workerId,
+        channel: 'sms',
+        delivery: 'sent' as const,
+        fallbackReason: 'whatsapp_window_closed' as const,
+        body,
+        at: '2026-01-01T00:00:00.000Z',
+        error: null,
+      }),
+    });
+    const service = new WorkersService(convex, channels);
+    const result = await service.invite(ORG_ID, {
+      name: 'Hank Morales',
+      phone: '5125550126',
+      channel: 'whatsapp',
+    });
+    expect(result.invite?.channel).toBe('sms');
+    expect(result.invite?.fallbackReason).toBe('whatsapp_window_closed');
   });
 
   it('validates name, phone and channel', async () => {
-    const { db } = fakeDb({ duplicatePhone: true });
+    const { convex } = fakeConvex({ duplicatePhone: true });
     const { channels, sendToWorker } = fakeChannels();
-    const service = new WorkersService(db, channels);
-    await expect(service.invite(ORG_ID, { name: '', phone: '5125550134' })).rejects.toThrow(
-      'name is required',
-    );
-    await expect(service.invite(ORG_ID, { name: 'Hank', phone: '' })).rejects.toThrow(
-      'phone is required',
-    );
-    await expect(service.invite(ORG_ID, { name: 'Hank', phone: '12' })).rejects.toThrow(
-      'phone must be a valid phone number',
-    );
+    const service = new WorkersService(convex, channels);
     await expect(
-      service.invite(ORG_ID, { name: 'Hank', phone: '5125550134', channel: 'fax' }),
+      service.invite(ORG_ID, { name: '', phone: '5125550134' }),
+    ).rejects.toThrow('name is required');
+    await expect(
+      service.invite(ORG_ID, { name: 'Hank', phone: '' }),
+    ).rejects.toThrow('phone is required');
+    await expect(
+      service.invite(ORG_ID, { name: 'Hank', phone: '12' }),
+    ).rejects.toThrow('phone must be a valid phone number');
+    await expect(
+      service.invite(ORG_ID, {
+        name: 'Hank',
+        phone: '5125550134',
+        channel: 'fax',
+      }),
     ).rejects.toThrow('channel must be sms or whatsapp');
     await expect(
       service.invite(ORG_ID, { name: 'Hank', phone: '+15125550999' }),
@@ -173,41 +242,47 @@ describe('WorkersService invites', () => {
   });
 
   it('keeps the worker when invite delivery fails and reports the error', async () => {
-    const { db, workers } = fakeDb();
+    const { convex, workers } = fakeConvex();
     const { channels } = fakeChannels({
       sendToWorker: async () => {
         throw new Error('no enabled channel is available for this worker');
       },
     });
-    const service = new WorkersService(db, channels);
+    const service = new WorkersService(convex, channels);
     const result = await service.invite(ORG_ID, {
       name: 'Theo Park',
       phone: '5125550134',
     });
     expect(result.worker.id).toBeTruthy();
     expect(result.invite).toBeNull();
-    expect(result.inviteError).toBe('no enabled channel is available for this worker');
+    expect(result.inviteError).toBe(
+      'no enabled channel is available for this worker',
+    );
     expect(workers.has('+15125550134')).toBe(true);
   });
 
   it('resends an invite to an existing worker', async () => {
-    const { db } = fakeDb();
+    const { convex } = fakeConvex();
     const { channels, sendToWorker } = fakeChannels();
-    const service = new WorkersService(db, channels);
+    const service = new WorkersService(convex, channels);
     const created = await service.invite(ORG_ID, {
       name: 'Hank Morales',
       phone: '5125550126',
     });
-    const resent = await service.resendInvite(ORG_ID, created.worker.id, 'whatsapp');
+    const resent = await service.resendInvite(
+      ORG_ID,
+      created.worker.id,
+      'whatsapp',
+    );
     expect(resent.channel).toBe('whatsapp');
     expect(resent.workerId).toBe(created.worker.id);
     expect(sendToWorker).toHaveBeenCalledTimes(2);
   });
 
   it('rejects resend for unknown workers and workers without a phone', async () => {
-    const { db } = fakeDb();
+    const { convex } = fakeConvex();
     const { channels } = fakeChannels();
-    const service = new WorkersService(db, channels);
+    const service = new WorkersService(convex, channels);
     await expect(service.resendInvite(ORG_ID, 'not-a-uuid')).rejects.toThrow(
       'worker not found',
     );

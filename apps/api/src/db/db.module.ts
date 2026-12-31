@@ -1,9 +1,10 @@
 import { Global, Module } from '@nestjs/common';
+import { ConvexService } from './convex.service.js';
 import { DbService } from './db.service.js';
 
 @Global()
 @Module({
-  providers: [DbService],
-  exports: [DbService],
+  providers: [ConvexService, DbService],
+  exports: [ConvexService, DbService],
 })
 export class DbModule {}

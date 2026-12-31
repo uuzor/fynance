@@ -1,19 +1,17 @@
-import type { Metadata } from 'next'
-import { ChatsView } from '@/components/chats/chats-view'
+import type { Metadata } from "next";
+import { ChatsView } from "@/components/chats/chats-view";
 
-export async function generateMetadata({
+export const metadata: Metadata = {
+  title: "Chats · JobOS",
+  description:
+    "SMS and WhatsApp threads with parse cards under every inbound message.",
+};
+
+export default async function Page({
   params,
 }: {
-  params: Promise<{ threadId: string }>
-}): Promise<Metadata> {
-  const { threadId } = await params
-  return {
-    title: `Chat ${threadId.slice(0, 6)} · JobOS`,
-    description: 'Texts, receipt photos and parse cards from the crew.',
-  }
-}
-
-export default async function Page({ params }: { params: Promise<{ threadId: string }> }) {
-  const { threadId } = await params
-  return <ChatsView threadId={threadId} />
+  params: Promise<{ threadId: string }>;
+}) {
+  const { threadId } = await params;
+  return <ChatsView threadId={threadId} />;
 }

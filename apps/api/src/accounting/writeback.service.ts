@@ -14,6 +14,7 @@ import {
   ConnectionsService,
   QuickBooksAuthError,
 } from '../connections/connections.service.js';
+import { ConvexService } from '../db/convex.service.js';
 import { DbService } from '../db/db.service.js';
 import {
   QuickBooksApiError,
@@ -27,7 +28,8 @@ import {
   buildPurchaseDraft,
   type PurchaseDraftAllocation,
 } from '../providers/quickbooks/quickbooks.mapper.js';
-import { resolveActorId } from '../tenancy/actor.js';
+import { requestActorId, resolveActorId } from '../tenancy/actor.js';
+import type { BatchExecution } from '../settings/settings.service.js';
 import {
   WRITEBACK_OPERATION,
   isEligibleForWriteBack,
@@ -52,6 +54,7 @@ export interface PrepareResult {
 export interface BatchCreation {
   batchId: string | null;
   trigger: 'manual' | 'auto_on_close';
+  mode: 'live' | 'dry_run';
   approved: number;
   skipped: number;
   capability: {
@@ -64,6 +67,27 @@ export interface BatchCreation {
     costRecordId: string;
     status: string;
   }[];
+}
+
+export interface EligibleWriteBackItem {
+  costRecordId: string;
+  jobId: string | null;
+  jobLabel: string | null;
+  jobNumber: string | null;
+  jobReference: string | null;
+  allocations: { jobId: string | null; amountCents: number }[];
+  amountCents: number;
+  allocatedCents: number;
+  vendor: string | null;
+  incurredOn: string | null;
+  source: string;
+  channel: 'qbo' | 'whatsapp';
+}
+
+export interface EligibleWriteBackResult {
+  items: EligibleWriteBackItem[];
+  count: number;
+  totalCents: number;
 }
 
 export interface WriteBackProcessResult {
@@ -130,6 +154,7 @@ export class WritebackService {
     private readonly connections: ConnectionsService,
     private readonly quickbooks: QuickBooksClient,
     @Optional() private readonly attachments?: AttachmentsService,
+    @Optional() private readonly convex?: ConvexService,
   ) {}
 
   private async audit(
@@ -289,6 +314,71 @@ export class WritebackService {
   }
 
   /** Approves every eligible cost for one explicit batch and queues outbox work. */
+  async eligible(orgId: string, jobId?: string): Promise<EligibleWriteBackResult> {
+    if (!this.convex) {
+      throw new ConflictException('Write-back eligibility needs Convex');
+    }
+    return await this.convex.query<EligibleWriteBackResult>(
+      'writeback:eligible',
+      { orgId, jobId: jobId ?? null, costRecordIds: null },
+    );
+  }
+
+  private async resolveBatchExecution(orgId: string): Promise<BatchExecution> {
+    if (!this.convex) return 'live';
+    const settings = await this.convex
+      .query<{ batchExecution?: string }>('settings:get', { orgId })
+      .catch(() => null);
+    const configured = settings?.batchExecution;
+    if (configured === 'dry_run' || configured === 'live') return configured;
+    return quickBooksLiveEnabled() ? 'live' : 'dry_run';
+  }
+
+  private async createDryRunBatch(
+    orgId: string,
+    options: {
+      jobId?: string;
+      costRecordIds?: string[];
+      trigger?: 'manual' | 'auto_on_close';
+    },
+  ): Promise<BatchCreation> {
+    if (!this.convex) {
+      throw new ConflictException('Dry-run batches need Convex');
+    }
+    const trigger = options.trigger ?? 'manual';
+    const created = await this.convex.mutation<{
+      batchId: string | null;
+      approved: number;
+      skipped: number;
+      items: {
+        writeBackId: string;
+        costRecordId: string;
+        status: string;
+        externalId: string;
+      }[];
+    }>('writeback:createDryRunBatch', {
+      orgId,
+      jobId: options.jobId ?? null,
+      costRecordIds: options.costRecordIds ?? null,
+      trigger,
+      actorId: requestActorId(orgId),
+    });
+    const connection = await this.connections
+      .findQuickBooksConnection(orgId)
+      .catch(() => null);
+    const capabilities = resolveQuickBooksCapabilities(connection?.capabilities);
+    return {
+      ...created,
+      trigger,
+      mode: 'dry_run',
+      capability: {
+        live: quickBooksLiveEnabled(),
+        writeExpenses: capabilities.writeExpenses,
+        attachReceipts: capabilities.attachReceipts,
+      },
+    };
+  }
+
   async createBatch(
     orgId: string,
     options: {
@@ -307,6 +397,10 @@ export class WritebackService {
         options.costRecordIds.some((id) => !isUuid(id)))
     ) {
       throw new BadRequestException('costRecordIds must be an array of UUIDs');
+    }
+    const execution = await this.resolveBatchExecution(orgId);
+    if (execution === 'dry_run') {
+      return this.createDryRunBatch(orgId, options);
     }
     const { capability } = await this.requireCapability(orgId);
     const idempotentBatchId = newBatchId();
@@ -356,6 +450,7 @@ export class WritebackService {
         return {
           batchId: null,
           trigger,
+          mode: 'live',
           approved: 0,
           skipped: 0,
           capability,
@@ -484,6 +579,7 @@ export class WritebackService {
       return {
         batchId: items.length > 0 ? idempotentBatchId : null,
         trigger,
+        mode: 'live',
         approved: items.length,
         skipped: candidates.rows.length - items.length,
         capability,
@@ -989,68 +1085,16 @@ export class WritebackService {
   }
 
   async list(orgId: string, status?: string) {
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query<{
-        id: string;
-        cost_record_id: string;
-        status: string;
-        operation: string;
-        idempotency_key: string;
-        external_id: string | null;
-        attempts: number;
-        last_error: string | null;
-        created_at: string | Date;
-        completed_at: string | Date | null;
-        vendor_name_raw: string | null;
-        amount_cents: number;
-        incurred_on: string | Date;
-      }>(
-        `select wb.id, wb.cost_record_id, wb.status::text, wb.operation, wb.idempotency_key,
-                wb.external_id, wb.attempts, wb.last_error, wb.created_at, wb.completed_at,
-                cr.vendor_name_raw, cr.amount_cents, cr.incurred_on
-           from write_back wb
-           join cost_record cr on cr.id = wb.cost_record_id
-          where ($1::text is null or wb.status::text = $1)
-          order by wb.created_at desc, wb.id
-          limit 200`,
-        [status ?? null],
-      );
-      return {
-        items: result.rows.map((row) => ({
-          id: row.id,
-          costRecordId: row.cost_record_id,
-          status: row.status,
-          operation: row.operation,
-          idempotencyKey: row.idempotency_key,
-          externalId: row.external_id,
-          attempts: Number(row.attempts),
-          lastError: row.last_error,
-          createdAt: new Date(row.created_at).toISOString(),
-          completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null,
-          vendor: row.vendor_name_raw,
-          amountCents: Number(row.amount_cents),
-          incurredOn:
-            row.incurred_on instanceof Date
-              ? row.incurred_on.toISOString().slice(0, 10)
-              : String(row.incurred_on).slice(0, 10),
-        })),
-      };
+    return this.convex!.query<{ items: unknown[] }>('writeback:list', {
+      orgId,
+      status: status ?? null,
     });
   }
 
   async listOutbox(orgId: string, status?: string) {
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query(
-        `select id, aggregate_type, aggregate_id, event_type, payload, status, attempts,
-                available_at, created_at, dispatched_at, last_error
-           from outbox
-          where org_id = $1
-            and ($2::text is null or status = $2)
-          order by created_at desc, id
-          limit 200`,
-        [orgId, status ?? null],
-      );
-      return { items: result.rows };
+    return this.convex!.query<{ items: unknown[] }>('writeback:listOutbox', {
+      orgId,
+      status: status ?? null,
     });
   }
 
@@ -1058,48 +1102,12 @@ export class WritebackService {
     if (!batchId || batchId.length > 80) {
       throw new BadRequestException('batchId is required');
     }
-    const result = await this.db.withOrg(orgId, async (client) => {
-      const rows = await client.query<{
-        payload: Record<string, unknown>;
-        outbox_status: string;
-        outbox_error: string | null;
-        created_at: string | Date;
-        write_back_id: string;
-        cost_record_id: string;
-        write_back_status: string;
-        external_id: string | null;
-        attempts: number;
-        last_error: string | null;
-        vendor_name_raw: string | null;
-        amount_cents: number | null;
-        incurred_on: string | Date | null;
-        record_status: string | null;
-      }>(
-        `select o.payload, o.status as outbox_status, o.last_error as outbox_error,
-                o.created_at,
-                wb.id as write_back_id, wb.cost_record_id, wb.status::text as write_back_status,
-                wb.external_id, wb.attempts, wb.last_error,
-                cr.vendor_name_raw, cr.amount_cents, cr.incurred_on,
-                cr.status::text as record_status
-           from outbox o
-           join write_back wb
-             on wb.id = case
-               when o.payload ? 'writeBackId' then (o.payload->>'writeBackId')::uuid
-               else o.aggregate_id
-             end
-           left join cost_record cr on cr.id = wb.cost_record_id
-          where o.org_id = $1
-            and o.aggregate_type = 'write_back'
-            and o.event_type = 'writeback.execute'
-            and o.payload->>'batchId' = $2
-          order by o.created_at, wb.id`,
-        [orgId, batchId],
-      );
-      if (rows.rows.length === 0) throw new NotFoundException('batch not found');
-      return rows.rows;
+    const rows = await this.convex!.query<any[]>('writeback:batchData', {
+      orgId,
+      batchId,
     });
-
-    const items: BatchSummaryItem[] = result.map((row) => ({
+    if (rows.length === 0) throw new NotFoundException('batch not found');
+    const items: BatchSummaryItem[] = rows.map((row) => ({
       writeBackId: row.write_back_id,
       costRecordId: row.cost_record_id,
       costRecordStatus: row.record_status,
@@ -1108,24 +1116,33 @@ export class WritebackService {
       externalId: row.external_id,
       amountCents: row.amount_cents == null ? null : Number(row.amount_cents),
       vendor: row.vendor_name_raw,
-      incurredOn: row.incurred_on
-        ? row.incurred_on instanceof Date
-          ? row.incurred_on.toISOString().slice(0, 10)
-          : String(row.incurred_on).slice(0, 10)
-        : null,
+      incurredOn: row.incurred_on ? String(row.incurred_on).slice(0, 10) : null,
       lastError: row.last_error ?? row.outbox_error,
       attempts: Number(row.attempts ?? 0),
     }));
     const trigger =
-      typeof result[0]?.payload?.trigger === 'string'
-        ? (result[0].payload.trigger as string)
+      typeof rows[0]?.payload?.trigger === 'string'
+        ? (rows[0].payload.trigger as string)
         : null;
     const summary = summarizeBatch(batchId, items, trigger);
-    summary.createdAt =
-      result[0]?.created_at
-        ? new Date(result[0].created_at).toISOString()
-        : null;
+    summary.createdAt = rows[0]?.created_at
+      ? new Date(rows[0].created_at).toISOString()
+      : null;
     return summary;
+  }
+
+  async recallBatch(
+    orgId: string,
+    batchId: string,
+  ): Promise<{ batchId: string; recalled: number; mode: 'dry_run' }> {
+    if (!batchId || batchId.length > 80) {
+      throw new BadRequestException('batchId is required');
+    }
+    return await this.convex!.mutation('writeback:recallDryRunBatch', {
+      orgId,
+      batchId,
+      actorId: requestActorId(orgId),
+    });
   }
 
   async closeJob(
@@ -1139,72 +1156,14 @@ export class WritebackService {
     batchError: string | null;
   }> {
     if (!isUuid(jobId)) throw new BadRequestException('jobId must be a UUID');
-    const closed = await this.db.withOrg(orgId, async (client) => {
-      const found = await client.query<{
-        id: string;
-        status: string;
-        completed_at: string | Date | null;
-      }>(
-        `select id, status::text, completed_at from job where id = $1 for update`,
-        [jobId],
-      );
-      const row = found.rows[0];
-      if (!row) throw new NotFoundException('job not found');
-      const updated = await client.query<{
-        id: string;
-        status: string;
-        completed_at: string | Date | null;
-      }>(
-        `update job
-            set status = case when status in ('cancelled', 'archived') then status
-                              else 'completed'::job_status end,
-                completed_at = coalesce(completed_at, now()),
-                updated_at = now()
-          where id = $1
-          returning id, status::text, completed_at`,
-        [jobId],
-      );
-      const settings = await client.query<{ batch_mode: string }>(
-        `select coalesce((select batch_mode::text from org_settings where org_id = $1),
-                         'manual') as batch_mode`,
-        [orgId],
-      );
-      const actorId = await resolveActorId(client, orgId);
-      await this.audit(
-        client,
-        orgId,
-        'user',
-        actorId,
-        'job.close',
-        'job',
-        jobId,
-        { status: row.status, completedAt: row.completed_at },
-        { status: updated.rows[0].status, completedAt: updated.rows[0].completed_at },
-      );
-      return {
-        job: {
-          id: updated.rows[0].id,
-          status: updated.rows[0].status,
-          completedAt: updated.rows[0].completed_at
-            ? new Date(updated.rows[0].completed_at).toISOString()
-            : null,
-        },
-        batchMode:
-          settings.rows[0]?.batch_mode === 'auto_on_close'
-            ? ('auto_on_close' as const)
-            : ('manual' as const),
-      };
-    });
-
+    const closed = await this.convex!.mutation<{
+      job: { id: string; status: string; completedAt: string | null };
+      batchMode: 'manual' | 'auto_on_close';
+    } | null>('writeback:closeJob', { orgId, jobId });
+    if (!closed) throw new NotFoundException('job not found');
     if (closed.batchMode !== 'auto_on_close') {
-      return {
-        ...closed,
-        batchId: null,
-        batch: null,
-        batchError: null,
-      };
+      return { ...closed, batchId: null, batch: null, batchError: null };
     }
-
     try {
       const created = await this.createBatch(orgId, {
         jobId,
@@ -1215,12 +1174,7 @@ export class WritebackService {
       }
       await this.processOutbox(orgId, 100);
       const batch = await this.getBatch(orgId, created.batchId);
-      return {
-        ...closed,
-        batchId: created.batchId,
-        batch,
-        batchError: null,
-      };
+      return { ...closed, batchId: created.batchId, batch, batchError: null };
     } catch (error) {
       return {
         ...closed,
@@ -1230,4 +1184,5 @@ export class WritebackService {
       };
     }
   }
+
 }

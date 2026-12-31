@@ -141,6 +141,19 @@ export class CostsController {
     return this.afterWrite(orgId, this.actions.writeOff(orgId, id, body ?? {}));
   }
 
+  @Post('cost-records/:id/waive-receipt')
+  @HttpCode(200)
+  waiveReceipt(
+    @OrgId() orgId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { reason?: unknown },
+  ) {
+    return this.afterWrite(
+      orgId,
+      this.actions.waiveReceipt(orgId, id, body ?? {}),
+    );
+  }
+
   @Post('cost-records/:id/duplicate/confirm')
   @HttpCode(200)
   confirmDuplicate(

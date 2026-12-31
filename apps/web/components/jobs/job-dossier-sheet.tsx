@@ -1,11 +1,10 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowUpRight, ExternalLink, X } from 'lucide-react'
-import { useReadData } from '@/lib/read-data'
+import { useJobs } from '@/lib/jobs-store'
 import { Eyebrow, JobberChip } from '../atoms'
-import { useQueue } from '../queue-store'
 import { JobDossier } from './job-dossier'
 import {
   Sheet,
@@ -24,15 +23,17 @@ export function JobDossierSheet({
   jobId: string | null
   onOpenChange: (open: boolean) => void
 }) {
-  const { jobLabels } = useQueue()
-  const { findJob } = useReadData()
+  const { findJob, ensureJob, detailLoading, detailError } = useJobs()
   const [shownId, setShownId] = useState<string | null>(jobId)
   if (jobId !== null && jobId !== shownId) setShownId(jobId)
 
+  useEffect(() => {
+    if (jobId) void ensureJob(jobId)
+  }, [ensureJob, jobId])
+
   const job = shownId ? findJob(shownId) : undefined
-  const label = job ? jobLabels[job.id] : undefined
-  const displayName = label?.displayName ?? label?.label ?? job?.name
-  const reference = label?.reference ?? job?.reference
+  const openError = shownId ? detailError(shownId) : null
+  const loading = shownId ? detailLoading(shownId) : false
 
   return (
     <Sheet open={jobId !== null} onOpenChange={onOpenChange}>
@@ -58,10 +59,10 @@ export function JobDossierSheet({
             <SheetHeader className="hair-b gap-0 py-4 pr-16 pl-4 sm:pl-5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <Eyebrow>Job dossier</Eyebrow>
-                <JobberChip note="synced 12s ago" />
+                {job.sourceProvider === 'jobber' ? <JobberChip note="synced" /> : null}
               </div>
               <SheetTitle className="mt-1.5 text-2xl leading-tight font-normal tracking-[-0.025em] text-snow">
-                {reference || job.id} · {displayName}
+                {job.id} · {job.name}
               </SheetTitle>
               <SheetDescription className="mt-1.5 text-sm leading-snug text-fog">
                 <span className="block">
@@ -74,30 +75,36 @@ export function JobDossierSheet({
             </SheetHeader>
 
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <JobDossier jobId={job.id} variant="sheet" />
+              <JobDossier jobId={job.uuid ?? job.id} variant="sheet" />
             </div>
 
             <SheetFooter className="hair-t flex flex-row items-center gap-2 px-4 py-3 sm:px-5">
               <Link
-                href={`/app/jobs/${job.uuid}`}
+                href={`/app/jobs/${job.uuid ?? job.id}`}
                 onClick={() => onOpenChange(false)}
                 className="btn-ghost h-[40px] min-w-0 flex-1 px-3 text-sm"
               >
                 Full dossier
                 <ArrowUpRight className="size-3.5" aria-hidden />
               </Link>
-              <a
-                href={`https://app.getjobber.com/jobs/${job.id}`}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="btn-bone h-[40px] min-w-0 flex-1 px-3 text-sm"
-              >
-                Open in Jobber
-                <ExternalLink className="size-3.5" aria-hidden />
-              </a>
+              {job.sourceProvider === 'jobber' && job.sourceExternalId ? (
+                <a
+                  href={`https://app.getjobber.com/jobs/${job.sourceExternalId}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="btn-bone h-[40px] min-w-0 flex-1 px-3 text-sm"
+                >
+                  Open in Jobber
+                  <ExternalLink className="size-3.5" aria-hidden />
+                </a>
+              ) : null}
             </SheetFooter>
           </>
-        ) : null}
+        ) : (
+          <div className="px-5 py-8 text-sm text-fog">
+            {openError ?? (loading ? 'Loading job…' : 'Job not found.')}
+          </div>
+        )}
       </SheetContent>
     </Sheet>
   )

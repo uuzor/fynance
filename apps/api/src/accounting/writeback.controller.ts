@@ -11,6 +11,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { ConvexService } from '../db/convex.service.js';
+import { requestActorId } from '../tenancy/actor.js';
 import { OrgGuard, OrgId } from '../tenancy/org-context.js';
 import {
   MonthExportService,
@@ -30,11 +32,17 @@ export class WritebackController {
   constructor(
     private readonly writeback: WritebackService,
     private readonly monthExport: MonthExportService,
+    private readonly convex: ConvexService,
   ) {}
 
   @Get('write-back')
   list(@OrgId() orgId: string, @Query('status') status?: string) {
     return this.writeback.list(orgId, status);
+  }
+
+  @Get('write-back/eligible')
+  eligible(@OrgId() orgId: string, @Query('jobId') jobId?: string) {
+    return this.writeback.eligible(orgId, jobId);
   }
 
   @Get('write-back/batches/:batchId')
@@ -57,13 +65,21 @@ export class WritebackController {
     });
     let processed: Awaited<ReturnType<WritebackService['processOutbox']>> | null =
       null;
-    if (created.batchId && input.process !== false) {
+    if (created.batchId && input.process !== false && created.mode === 'live') {
       processed = await this.writeback.processOutbox(orgId, 100);
     }
     const batch = created.batchId
       ? await this.writeback.getBatch(orgId, created.batchId)
       : null;
     return { ...created, batch, processed };
+  }
+
+  @Post('write-back/batches/:batchId/recall')
+  recall(
+    @OrgId() orgId: string,
+    @Param('batchId') batchId: string,
+  ) {
+    return this.writeback.recallBatch(orgId, batchId);
   }
 
   @Post('write-back/:id/retry')
@@ -111,6 +127,26 @@ export class WritebackController {
       throw new BadRequestException('format must be json or csv');
     }
     const data = await this.monthExport.build(orgId, month);
+    try {
+      const job = await this.convex.mutation<{ id: string }>('exports:create', {
+        orgId,
+        type: 'month',
+        format: mode,
+        period: data.month,
+        params: { month: data.month },
+        requestedBy: requestActorId(orgId),
+      });
+      await this.convex.mutation('exports:complete', {
+        orgId,
+        id: job.id,
+        status: 'succeeded',
+        rowCount: data.summary.costRecords,
+        fileRef: null,
+        error: null,
+      });
+    } catch {
+      // Export history is best-effort and must not block the download.
+    }
     if (mode === 'json') return data;
     response.setHeader('content-type', 'text/csv; charset=utf-8');
     response.setHeader(

@@ -1,34 +1,44 @@
 'use client'
 
 import Link from 'next/link'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Flag, TriangleAlert } from 'lucide-react'
-import { PEOPLE, TODAY, timeAgo, usd } from '@/lib/data'
-import { useReadData } from '@/lib/read-data'
+import { timeAgo, usd, type Job } from '@/lib/data'
+import { dayLabel, timeLabel } from '@/lib/adapters/common'
 import { cn } from '@/lib/utils'
+import { useAuth } from '../auth/auth-provider'
 import { Eyebrow, MoneyBar, PaceBars, SourceChip } from '../atoms'
+import { useJobs } from '@/lib/jobs-store'
 import { useQueue } from '../queue-store'
 
 type Panel = 'photos' | 'timeline' | null
 
 export function OwnerView() {
-  const { ledgers, atRisk, matched, state, addOwnerFlag } = useQueue()
-  const { jobs } = useReadData()
+  const { user } = useAuth()
+  const { jobs, findJob, ensureJob, ownerFlags, addOwnerFlag } = useJobs()
+  const { ledgers, atRisk, matched, pushToast } = useQueue()
   const scroller = useRef<HTMLDivElement>(null)
   const [index, setIndex] = useState(0)
   const [panels, setPanels] = useState<Record<string, Panel>>({})
   const [flagJob, setFlagJob] = useState<string | null>(null)
   const [flagText, setFlagText] = useState('')
 
-  const needsAttention = (id: string) => {
-    const job = jobs.find((j) => j.id === id)
-    const l = ledgers[id]
-    if (!job || !l) return false
-    return job.flags.length > 0 || l.burning || l.unknown > 0
+  const ledgerFor = (job: Job) => ledgers[job.uuid ?? job.id] ?? ledgers[job.id]
+  const needsAttention = (job: Job) => {
+    const ledger = ledgerFor(job)
+    if (!ledger) return false
+    return job.flags.length > 0 || ledger.burning || ledger.unknown > 0
   }
 
-  const ordered = [...jobs].sort((a, b) => Number(needsAttention(b.id)) - Number(needsAttention(a.id)))
-  const attentionCount = jobs.filter((j) => needsAttention(j.id)).length
+  const ordered = [...jobs].sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))
+  const attentionCount = jobs.filter(needsAttention).length
+  const current = ordered[index]
+  const todayLabel = dayLabel(new Date().toISOString())
+  const nowLabel = timeLabel(new Date().toISOString())
+
+  useEffect(() => {
+    if (current?.uuid) void ensureJob(current.uuid)
+  }, [current?.uuid, ensureJob])
 
   const goTo = (i: number) => {
     const n = Math.max(0, Math.min(ordered.length - 1, i))
@@ -37,25 +47,29 @@ export function OwnerView() {
     if (el) el.scrollTo({ left: n * el.clientWidth })
   }
 
-  const submitFlag = async (jobId: string) => {
+  const submitFlag = async (job: Job) => {
     const text = flagText.trim()
     if (!text) return
-    const saved = await addOwnerFlag(jobId, text)
-    if (!saved) return
-    setFlagText('')
-    setFlagJob(null)
+    try {
+      await addOwnerFlag(job.uuid ?? job.id, text)
+      pushToast(`Flagged for the office · ${job.id}`)
+      setFlagText('')
+      setFlagJob(null)
+    } catch (cause) {
+      pushToast(cause instanceof Error ? cause.message : 'Could not send the flag.')
+    }
   }
 
   return (
     <div className="flex min-h-full justify-center bg-void">
       <div className="w-full max-w-[560px] border-x border-line bg-void px-4 pt-6 pb-12 lg:my-10 lg:rounded-[32px] lg:border lg:shadow-[0_40px_120px_rgba(0,0,0,0.45)]">
         <div className="px-1">
-          <Eyebrow>{PEOPLE.owner.name}</Eyebrow>
+          <Eyebrow>{user?.name ?? 'Owner'}</Eyebrow>
           <h1 className="mt-2.5 text-4xl leading-[1.12] font-normal tracking-[-0.03em] text-snow">
             {attentionCount} jobs need attention
           </h1>
           <p className="mt-1 text-2xs text-steel">
-            {TODAY.dayLabel} · {TODAY.nowLabel} · read-only
+            {todayLabel} · {nowLabel} · read-only
           </p>
         </div>
 
@@ -69,7 +83,7 @@ export function OwnerView() {
           className="mt-4 flex snap-x snap-mandatory overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {ordered.map((job) => {
-            const ledger = ledgers[job.id]
+            const ledger = ledgerFor(job)
             if (!ledger) return null
             const panel = panels[job.id] ?? null
             const over = ledger.known > job.estimate
@@ -85,7 +99,7 @@ export function OwnerView() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <Link
-                        href={`/app/jobs/${job.id}`}
+                        href={`/app/jobs/${job.uuid ?? job.id}`}
                         className="focus-ring num rounded-[6px] text-2xs tracking-[0.07em] text-arc hover:underline"
                       >
                         {job.id}
@@ -250,7 +264,7 @@ export function OwnerView() {
                       className="mt-3"
                       onSubmit={(e) => {
                         e.preventDefault()
-                        void submitFlag(job.id)
+                        void submitFlag(job)
                       }}
                     >
                       <label className="sr-only" htmlFor={`owner-flag-${job.id}`}>
@@ -322,19 +336,22 @@ export function OwnerView() {
         </div>
 
         {/* Flagged */}
-        {state.ownerFlags.length > 0 ? (
+        {ownerFlags.length > 0 ? (
           <section className="mt-6 px-1" aria-label="Flagged for the office">
             <Eyebrow>Flagged for the office</Eyebrow>
             <ul className="mt-3 space-y-3">
-              {state.ownerFlags.map((f) => (
-                <li key={f.id} className="hair rounded-[12px] bg-soft-2 px-4 py-3 text-sm">
-                  <div className="flex items-center justify-between gap-2 text-2xs text-steel">
-                    <span className="num">{f.jobId}</span>
-                    <span className="num">{f.at}</span>
-                  </div>
-                  <p className="mt-1 leading-snug text-chalk">{f.text}</p>
-                </li>
-              ))}
+              {ownerFlags.map((f) => {
+                const job = findJob(f.jobId)
+                return (
+                  <li key={f.id} className="hair rounded-[12px] bg-soft-2 px-4 py-3 text-sm">
+                    <div className="flex items-center justify-between gap-2 text-2xs text-steel">
+                      <span className="num">{job?.id ?? f.jobId.slice(0, 8)}</span>
+                      <span className="num">{timeLabel(f.at)}</span>
+                    </div>
+                    <p className="mt-1 leading-snug text-chalk">{f.text}</p>
+                  </li>
+                )
+              })}
             </ul>
           </section>
         ) : null}

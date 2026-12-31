@@ -1,99 +1,45 @@
-import type { DbService } from '../db/db.service.js';
-import type { DuplicatesService } from './duplicates.service.js';
+import { describe, expect, it } from 'vitest';
+import type { ConvexService } from '../db/convex.service.js';
 import { CostIngestService } from './ingest.service.js';
-import type { MatchingService } from './matching.service.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 const COST = '22222222-2222-2222-2222-222222222222';
 
-function fakeDb(state: {
-  status?: string;
-  allocated?: number;
-  superseded?: string | null;
-}) {
-  const client = {
-    query: vi.fn(async () => ({
-      rows: [
-        {
-          status: state.status ?? 'unmatched',
-          allocated_cents: state.allocated ?? 0,
-          superseded_by_id: state.superseded ?? null,
-        },
-      ],
-      rowCount: 1,
-    })),
-  };
-  const db = {
-    withOrg: vi.fn(async (_org: string, fn: (c: unknown) => Promise<unknown>) =>
-      fn(client),
-    ),
-  };
-  return db;
-}
-
-function fakeServices() {
-  const duplicates = { detect: vi.fn(async () => ({ linked: false })) };
-  const matching = { propose: vi.fn(async () => []) };
-  return {
-    duplicates: duplicates as unknown as DuplicatesService,
-    matching: matching as unknown as MatchingService,
-    duplicatesMock: duplicates,
-    matchingMock: matching,
-  };
-}
-
 describe('CostIngestService', () => {
-  it('detects duplicates before scoring an open record', async () => {
-    const services = fakeServices();
-    const service = new CostIngestService(
-      fakeDb({}) as unknown as DbService,
-      services.duplicates,
-      services.matching,
-    );
+  it('delegates process and sweep to Convex', async () => {
+    const calls: Array<{ path: string; args: Record<string, unknown> }> = [];
+    const processed = { skipped: false, duplicate: null, candidates: [] };
+    const swept = { processed: 1, skipped: 0, failed: 0, duplicates: 0, proposed: 1 };
+    const convex = {
+      query: async () => null,
+      mutation: async (path: string, args: Record<string, unknown>) => {
+        calls.push({ path, args });
+        return path === 'matching:process' ? processed : swept;
+      },
+    } as unknown as ConvexService;
+    const service = new CostIngestService(convex);
 
-    const result = await service.process(ORG, COST, 'worker-1');
-
-    expect(services.duplicatesMock.detect).toHaveBeenCalledWith(ORG, COST);
-    expect(services.matchingMock.propose).toHaveBeenCalledWith(
-      ORG,
-      COST,
-      'worker-1',
-    );
-    expect(result.skipped).toBe(false);
+    await expect(service.process(ORG, COST, 'worker-1')).resolves.toBe(processed);
+    await expect(service.sweep(ORG, 25)).resolves.toBe(swept);
+    expect(calls).toEqual([
+      {
+        path: 'matching:process',
+        args: { orgId: ORG, costRecordId: COST, workerId: 'worker-1' },
+      },
+      { path: 'matching:runSweep', args: { orgId: ORG, limit: 25 } },
+    ]);
   });
 
-  it('skips a superseded or already allocated record', async () => {
-    const services = fakeServices();
-    const service = new CostIngestService(
-      fakeDb({ superseded: COST }) as unknown as DbService,
-      services.duplicates,
-      services.matching,
-    );
+  it('returns a failed sweep when Convex is unavailable', async () => {
+    const convex = {
+      query: async () => null,
+      mutation: async () => {
+        throw new Error('down');
+      },
+    } as unknown as ConvexService;
 
-    const result = await service.process(ORG, COST);
-
-    expect(result.skipped).toBe(true);
-    expect(services.duplicatesMock.detect).not.toHaveBeenCalled();
-    expect(services.matchingMock.propose).not.toHaveBeenCalled();
-  });
-
-  it('does not score a record that auto-duplicate superseded', async () => {
-    const services = fakeServices();
-    services.duplicatesMock.detect.mockResolvedValue({
-      linked: true,
-      state: 'confirmed',
-      primaryCostRecordId: COST,
-      duplicateCostRecordId: 'other',
+    await expect(new CostIngestService(convex).sweep(ORG)).resolves.toMatchObject({
+      failed: 1,
     });
-    const service = new CostIngestService(
-      fakeDb({}) as unknown as DbService,
-      services.duplicates,
-      services.matching,
-    );
-
-    const result = await service.process(ORG, COST);
-
-    expect(result.skipped).toBe(true);
-    expect(services.matchingMock.propose).not.toHaveBeenCalled();
   });
 });

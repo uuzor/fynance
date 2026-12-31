@@ -115,6 +115,12 @@ Org-level unmatched spend is a separate query over `review_item`. The job-level 
 
 `review_item` is a `security_invoker` view unioning unmatched and proposed `cost_record` rows with unmatched `time_entry` rows, so the office works one queue regardless of whether the item is a receipt or a timesheet. It is indexed through the partial indexes on both tables.
 
+### 3.6 Landing leads
+
+Landing leads are not tenant rows, so they live in Convex rather than the org-scoped Postgres schema. `landing_lead` stores the contact, company, phone, trade, message, source, landing path, referrer, UTM fields, marketing consent, admin notes and a `status` of `new` / `contacted` / `qualified` / `converted` / `lost` / `spam`. `landing_lead_event` is the append-only timeline (`submitted`, `resubmitted`, status changes and notes). The email is lower-cased into `email_lower`; a repeat submission updates the existing lead and appends an event rather than creating a second row. `converted_org_id` is the only link to a tenant. Public intake is `POST /api/leads` with a stricter per-IP bucket; the internal read path is `/admin/leads`, gated by `PLATFORM_ADMIN_TOKEN`.
+
+The Convex launch model now also covers `membership_invite`, `auth_token`, `auth_event`, `worker_invite`, `notification_delivery`, `billing_customer`, `subscription`, `plan_limit`, `billing_invoice`, `usage_event`, `export_job`, `consent_record`, `data_subject_request`, `close_period`, `write_back_batch` and `write_back_batch_item`. Nest routes live in `apps/api/src/platform` for team invites, accept-invite, billing usage, privacy, exports, notification deliveries, close periods and the platform lead admin. Tokens are stored as SHA-256 hashes; invite and reset/verification links are returned or logged once, never stored in plain text. Close day/month persist a `close_period` row, and dry-run/live batch summaries read the durable batch tables before falling back to the older `outbox.payload` path.
+
 ## 4. Backend model
 
 ### 4.1 NestJS modules
@@ -514,6 +520,7 @@ FSM write-back stays behind a capability flag. If Jobber turns out to have no ex
 | `GET` | `/api/oauth/:provider/callback` | Code exchange, connection create |
 | `DELETE` | `/api/connections/:id` | Disconnect and revoke |
 | `POST` | `/api/auth/signup` | Create org, owner, settings, onboarding checklist and session |
+| `POST` | `/api/leads` | Public: landing walkthrough lead, validated and rate-limited per IP |
 | `GET` | `/api/onboarding` | Checklist status, worker count and provider configuration |
 | `PATCH` | `/api/onboarding/company` | Owner: company name and employee count |
 | `POST` | `/api/onboarding/steps/:step/skip` | Owner: skip a pending step |

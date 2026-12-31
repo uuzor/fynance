@@ -7,8 +7,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { AlertsService } from '../alerts/alerts.service.js';
-import { DbService } from '../db/db.service.js';
-import { resolveActorId } from '../tenancy/actor.js';
+import { ConvexService } from '../db/convex.service.js';
+import { requestActorId } from '../tenancy/actor.js';
 import {
   RECEIPT_EXTRACTOR,
   type ReceiptExtractor,
@@ -21,6 +21,7 @@ import {
 import { parseAmount, vendorHint } from './amount.js';
 import { AttachmentStore } from './attachment-store.js';
 import { parseConfirmReply } from './confirm.js';
+import { resolveOutboundChannel } from './routing.js';
 import {
   composeConfirmed,
   composeNeedAmount,
@@ -72,7 +73,7 @@ export class ChannelsService {
   private readonly logger = new Logger(ChannelsService.name);
 
   constructor(
-    private readonly db: DbService,
+    private readonly convex: ConvexService,
     private readonly twilio: TwilioSmsChannel,
     private readonly whatsapp: WhatsAppChannel,
     private readonly matching: MatchingService,
@@ -106,77 +107,52 @@ export class ChannelsService {
     if (body.length > 1000)
       throw new BadRequestException('body: must be 1000 characters or fewer');
 
-    const context = await this.db.withOrg(orgId, async (client) => {
-      const worker = await client.query<{
-        phone_e164: string | null;
-        default_channel: string;
-        sms_enabled: boolean;
-        whatsapp_enabled: boolean;
-        pending_channel: string | null;
-      }>(
-        `select w.phone_e164,
-                coalesce(s.default_channel::text, 'sms') as default_channel,
-                coalesce(s.sms_enabled, true) as sms_enabled,
-                coalesce(s.whatsapp_enabled, true) as whatsapp_enabled,
-                (select p.channel::text from channel_pending_confirm p
-                  where p.worker_id = w.id and p.expires_at > now()
-                  order by p.created_at desc, p.id desc limit 1) as pending_channel
-           from worker w
-           left join org_settings s on s.org_id = w.org_id
-          where w.id = $1`,
-        [workerId],
-      );
-      if (worker.rowCount === 0)
-        throw new NotFoundException('worker not found');
-      return worker.rows[0];
-    });
+    const context = await this.convex.query<{
+      phone_e164: string | null;
+      default_channel: ChannelKind;
+      sms_enabled: boolean;
+      whatsapp_enabled: boolean;
+      pending_channel: ChannelKind | null;
+      preferred_channel: ChannelKind | null;
+      whatsapp_window_expires_at: string | null;
+    } | null>('channels:workerContext', { orgId, workerId });
+    if (!context) throw new NotFoundException('worker not found');
 
     if (!context.phone_e164)
       throw new BadRequestException('worker has no phone number');
 
-    let channel: ChannelKind =
-      options.channel ??
-      (context.pending_channel === 'whatsapp' ||
-      context.pending_channel === 'sms'
-        ? context.pending_channel
-        : context.default_channel === 'whatsapp'
-          ? 'whatsapp'
-          : 'sms');
-    if (channel === 'sms' && !context.sms_enabled) channel = 'whatsapp';
-    if (channel === 'whatsapp' && !context.whatsapp_enabled) channel = 'sms';
-    if (channel === 'sms' && !context.sms_enabled) {
+    const routing = resolveOutboundChannel({
+      requested: options.channel ?? null,
+      pending: context.pending_channel,
+      preferred: context.preferred_channel,
+      defaultChannel: context.default_channel,
+      smsEnabled: context.sms_enabled,
+      whatsappEnabled: context.whatsapp_enabled,
+      whatsappWindowExpiresAt: context.whatsapp_window_expires_at,
+    });
+    if (routing.error === 'whatsapp_window_closed') {
+      throw new BadRequestException(
+        'the WhatsApp 24-hour window is closed and SMS is not enabled for this worker',
+      );
+    }
+    if (routing.error) {
       throw new BadRequestException(
         'no enabled channel is available for this worker',
       );
     }
-    if (channel === 'whatsapp' && !context.whatsapp_enabled) {
-      throw new BadRequestException(
-        'no enabled channel is available for this worker',
-      );
-    }
+    const channel = routing.channel;
 
-    const inserted = await this.db.withOrg(orgId, async (client) => {
-      const message = await client.query<{ id: string; received_at: string }>(
-        `insert into channel_message
-           (org_id, channel, direction, worker_id, from_number, to_number, body,
-            media_count, media_refs, cost_record_id, payload, status)
-         values ($1, $2::channel_kind, 'outbound', $3, null, $4, $5, 0, '[]'::jsonb, $6,
-                 $7::jsonb, 'processed')
-         returning id, received_at`,
-        [
-          orgId,
-          channel,
-          workerId,
-          context.phone_e164,
-          body,
-          options.costRecordId ?? null,
-          JSON.stringify({
-            template: options.template ?? null,
-            costRecordId: options.costRecordId ?? null,
-          }),
-        ],
-      );
-      return message.rows[0];
+    const inserted = await this.convex.mutation<{
+      id: string;
+      received_at: string;
+    }>('channels:insertOutbound', {
+      orgId,
+      channel,
+      workerId,
+      toNumber: context.phone_e164,
+      body,
+      costRecordId: options.costRecordId ?? null,
+      template: options.template ?? null,
     });
 
     let delivery: 'sent' | 'logged' | 'failed' = 'logged';
@@ -202,41 +178,34 @@ export class ChannelsService {
     }
 
     if (delivery === 'failed') {
-      await this.db.withOrg(orgId, async (client) => {
-        await client.query(
-          `update channel_message set status = 'failed', error = $2 where id = $1`,
-          [inserted.id, error],
-        );
+      await this.convex.mutation('channels:markOutboundFailed', {
+        orgId,
+        messageId: inserted.id,
+        error: error ?? 'send failed',
       });
     }
 
-    await this.db.withOrg(orgId, async (client) => {
-      const actorId = await resolveActorId(client, orgId);
-      await client.query(
-        `insert into audit_log
-           (org_id, actor_type, actor_id, action, entity_type, entity_id, before, after)
-         values ($1, 'user', $2, 'thread.message', 'worker', $3, null, $4::jsonb)`,
-        [
-          orgId,
-          actorId,
-          workerId,
-          JSON.stringify({
-            messageId: inserted.id,
-            channel,
-            delivery,
-            body,
-            template: options.template ?? null,
-            costRecordId: options.costRecordId ?? null,
-            error,
-          }),
-        ],
-      );
+    await this.convex.mutation('channels:auditOutbound', {
+      orgId,
+      actorId: requestActorId(orgId),
+      workerId,
+      messageId: inserted.id,
+      channel,
+      delivery,
+      body,
+      template: options.template ?? null,
+      costRecordId: options.costRecordId ?? null,
+      error,
     });
 
     return {
       id: inserted.id,
       workerId,
       channel,
+      requestedChannel: routing.requestedChannel,
+      fallbackReason: routing.fallbackReason,
+      whatsappWindowOpen: routing.whatsappWindowOpen,
+      whatsappWindowExpiresAt: context.whatsapp_window_expires_at,
       delivery,
       body,
       at: inserted.received_at,
@@ -266,6 +235,40 @@ export class ChannelsService {
       this.logger.log(
         `duplicate ${message.channel} message ${message.externalId}`,
       );
+      return;
+    }
+
+    const consent = message.body.trim().toUpperCase();
+    if (['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL'].includes(consent)) {
+      await this.convex.mutation('workerInvites:respond', {
+        orgId: worker.orgId,
+        phone,
+        response: 'opted_out',
+        messageId: message.externalId,
+        workerId: worker.workerId,
+      });
+      await this.send(
+        channel,
+        phone,
+        'You are opted out of JobOS messages. Reply START to opt back in.',
+      );
+      await this.markMessage(worker.orgId, message, 'processed');
+      return;
+    }
+    if (['START', 'YES', 'UNSTOP'].includes(consent)) {
+      await this.convex.mutation('workerInvites:respond', {
+        orgId: worker.orgId,
+        phone,
+        response: 'opted_in',
+        messageId: message.externalId,
+        workerId: worker.workerId,
+      });
+      await this.send(
+        channel,
+        phone,
+        'You are opted in. Send a receipt photo or type a job cost any time.',
+      );
+      await this.markMessage(worker.orgId, message, 'processed');
       return;
     }
 
@@ -355,16 +358,37 @@ export class ChannelsService {
     phone: string,
   ): Promise<RouteResult> {
     const media = message.media[0];
-    if (media.contentType?.startsWith('audio/')) {
+    const channel = this.channelFor(message.channel);
+    const fetched = await channel.fetchMedia(media.ref);
+    const contentType =
+      fetched.contentType === 'application/octet-stream' && media.contentType
+        ? media.contentType
+        : fetched.contentType;
+    const stored = await this.store.put(fetched.bytes, contentType);
+
+    if (stored.contentType.startsWith('audio/')) {
+      const attachmentId = await this.convex.mutation<string>(
+        'channels:insertMessageAttachment',
+        {
+          orgId: worker.orgId,
+          storageKey: stored.storageKey,
+          contentType: stored.contentType,
+          sizeBytes: stored.sizeBytes,
+          sha256: stored.sha256,
+        },
+      );
+      await this.attachStoredMedia(
+        worker,
+        message,
+        attachmentId,
+        stored.contentType,
+      );
       return { reply: composeVoiceUnsupported() };
     }
 
-    const channel = this.channelFor(message.channel);
-    const fetched = await channel.fetchMedia(media.ref);
-    const stored = await this.store.put(fetched.bytes, fetched.contentType);
     const extraction = await this.extractor.extract({
       bytes: fetched.bytes,
-      contentType: fetched.contentType,
+      contentType,
     });
 
     const amountCents = extraction?.totalCents ?? 0;
@@ -376,28 +400,28 @@ export class ChannelsService {
       ingestKey: `capture:sha256:${stored.sha256}`,
     });
 
-    await this.db.withOrg(worker.orgId, async (client) => {
-      await client.query(
-        `insert into attachment
-           (org_id, cost_record_id, source, storage_key, content_type, size_bytes, sha256,
-            extraction_status, extracted, extraction_model, extracted_at)
-         values ($1, $2, 'capture', $3, $4, $5, $6, $7, $8, $9, $10)
-         on conflict (org_id, sha256) do update
-           set cost_record_id = coalesce(attachment.cost_record_id, excluded.cost_record_id)`,
-        [
-          worker.orgId,
-          costRecordId,
-          stored.storageKey,
-          stored.contentType,
-          stored.sizeBytes,
-          stored.sha256,
-          extraction ? 'extracted' : 'uploaded',
-          extraction ? JSON.stringify(extraction) : null,
-          extraction?.model ?? null,
-          extraction ? new Date() : null,
-        ],
-      );
-    });
+    const attachmentId = await this.convex.mutation<string>(
+      'channels:insertAttachment',
+      {
+        orgId: worker.orgId,
+        costRecordId,
+        source: 'capture',
+        storageKey: stored.storageKey,
+        contentType: stored.contentType,
+        sizeBytes: stored.sizeBytes,
+        sha256: stored.sha256,
+        extractionStatus: extraction ? 'extracted' : 'uploaded',
+        extracted: extraction ?? null,
+        extractionModel: extraction?.model ?? null,
+        extractedAt: extraction ? new Date().toISOString() : null,
+      },
+    );
+    await this.attachStoredMedia(
+      worker,
+      message,
+      attachmentId,
+      stored.contentType,
+    );
 
     if (amountCents === 0) {
       await this.savePending(
@@ -454,18 +478,12 @@ export class ChannelsService {
     amountCents: number,
     remainder: string,
   ): Promise<RouteResult> {
-    await this.db.withOrg(worker.orgId, async (client) => {
-      await client.query(
-        `update cost_record
-            set amount_cents = $2,
-                vendor_name_raw = coalesce($3, vendor_name_raw),
-                updated_at = now()
-          where id = $1`,
-        [pending.cost_record_id, amountCents, vendorHint(remainder)],
-      );
-      await client.query(`delete from channel_pending_confirm where id = $1`, [
-        pending.id,
-      ]);
+    await this.convex.mutation('channels:completeAmount', {
+      orgId: worker.orgId,
+      pendingId: pending.id,
+      costRecordId: pending.cost_record_id,
+      amountCents,
+      vendor: vendorHint(remainder),
     });
 
     return {
@@ -525,44 +543,26 @@ export class ChannelsService {
     const chosen = pending.candidates[index];
     if (!chosen) return composeRejected();
 
-    const reply = await this.db.withOrg(worker.orgId, async (client) => {
-      const costResult = await client.query<CostRow>(
-        `select id, amount_cents, currency, vendor_name_raw from cost_record where id = $1`,
-        [pending.cost_record_id],
-      );
-      const cost = costResult.rows[0];
-      if (!cost) return composeRejected();
-
-      const amountCents = Number(cost.amount_cents);
-      await client.query(
-        `insert into cost_allocation (org_id, cost_record_id, job_id, amount_cents)
-         values ($1, $2, $3, $4)
-         on conflict (org_id, cost_record_id, job_id) do update
-           set amount_cents = excluded.amount_cents`,
-        [worker.orgId, pending.cost_record_id, chosen.jobId, amountCents],
-      );
-      await client.query(
-        `insert into match_decision
-           (org_id, cost_record_id, action, chosen_job_id, candidate_snapshot, model_version,
-            decided_by_type)
-         values ($1, $2, 'confirm', $3, $4, $5, 'technician')`,
-        [
-          worker.orgId,
-          pending.cost_record_id,
-          chosen.jobId,
-          JSON.stringify(pending.candidates),
-          'rules-v1',
-        ],
-      );
-      await client.query(`delete from channel_pending_confirm where id = $1`, [
-        pending.id,
-      ]);
-
-      return composeConfirmed(
-        { amountCents, currency: cost.currency, vendor: cost.vendor_name_raw },
-        chosen.title,
-      );
+    const confirmed = await this.convex.mutation<{
+      amountCents: number;
+      currency: string;
+      vendor: string | null;
+      jobTitle: string;
+    } | null>('channels:confirmPending', {
+      orgId: worker.orgId,
+      pendingId: pending.id,
+      chosenJobId: chosen.jobId,
+      candidates: pending.candidates,
     });
+    if (!confirmed) return composeRejected();
+    const reply = composeConfirmed(
+      {
+        amountCents: confirmed.amountCents,
+        currency: confirmed.currency,
+        vendor: confirmed.vendor,
+      },
+      confirmed.jobTitle,
+    );
     await this.evaluateAlerts(worker.orgId);
     return reply;
   }
@@ -571,20 +571,10 @@ export class ChannelsService {
     worker: WorkerContext,
     pending: PendingRow,
   ): Promise<string> {
-    await this.db.withOrg(worker.orgId, async (client) => {
-      await client.query(
-        `insert into match_decision
-           (org_id, cost_record_id, action, candidate_snapshot, model_version, decided_by_type)
-         values ($1, $2, 'reject', $3, 'rules-v1', 'technician')`,
-        [
-          worker.orgId,
-          pending.cost_record_id,
-          JSON.stringify(pending.candidates),
-        ],
-      );
-      await client.query(`delete from channel_pending_confirm where id = $1`, [
-        pending.id,
-      ]);
+    await this.convex.mutation('channels:rejectPending', {
+      orgId: worker.orgId,
+      pendingId: pending.id,
+      candidates: pending.candidates,
     });
     await this.evaluateAlerts(worker.orgId);
     return composeRejected();
@@ -600,21 +590,11 @@ export class ChannelsService {
   }
 
   private async resolveWorker(phone: string): Promise<WorkerContext | null> {
-    const row = await this.db.withChannelLookup(async (client) => {
-      const result = await client.query<{
-        id: string;
-        org_id: string;
-        display_name: string;
-      }>(
-        `select id, org_id, display_name
-           from worker
-          where phone_e164 = $1 and is_active
-          order by id
-          limit 1`,
-        [phone],
-      );
-      return result.rows[0] ?? null;
-    });
+    const row = await this.convex.query<{
+      id: string;
+      org_id: string;
+      display_name: string;
+    } | null>('channels:resolveWorkerByPhone', { phone });
     if (!row) return null;
     return {
       workerId: row.id,
@@ -623,33 +603,36 @@ export class ChannelsService {
     };
   }
 
+  private async attachStoredMedia(
+    worker: WorkerContext,
+    message: InboundMessage,
+    attachmentId: string,
+    contentType: string,
+  ): Promise<void> {
+    await this.convex.mutation('channels:attachStoredMedia', {
+      orgId: worker.orgId,
+      channel: message.channel,
+      externalId: message.externalId,
+      mediaRefs: [{ url: attachmentId, contentType }],
+    });
+  }
+
   private async recordInbound(
     message: InboundMessage,
     phone: string,
     worker: WorkerContext,
   ): Promise<boolean> {
-    return this.db.withOrg(worker.orgId, async (client) => {
-      const inserted = await client.query(
-        `insert into channel_message
-           (org_id, channel, direction, external_id, worker_id, from_number, to_number, body,
-            media_count, media_refs, payload)
-         values ($1, $2, 'inbound', $3, $4, $5, $6, $7, $8, $9, $10)
-         on conflict (channel, external_id) do nothing
-         returning id`,
-        [
-          worker.orgId,
-          message.channel,
-          message.externalId,
-          worker.workerId,
-          phone,
-          message.to,
-          message.body.slice(0, 2000),
-          message.media.length,
-          JSON.stringify(message.media),
-          JSON.stringify(message.raw),
-        ],
-      );
-      return (inserted.rowCount ?? 0) > 0;
+    return await this.convex.mutation<boolean>('channels:recordInbound', {
+      orgId: worker.orgId,
+      channel: message.channel,
+      externalId: message.externalId,
+      workerId: worker.workerId,
+      fromNumber: phone,
+      toNumber: message.to,
+      body: message.body.slice(0, 2000),
+      mediaCount: message.media.length,
+      mediaRefs: message.media,
+      raw: message.raw,
     });
   }
 
@@ -660,13 +643,13 @@ export class ChannelsService {
     error: string | null = null,
     costRecordId: string | null = null,
   ): Promise<void> {
-    await this.db.withOrg(orgId, async (client) => {
-      await client.query(
-        `update channel_message
-            set status = $3, error = $4, cost_record_id = coalesce($5, cost_record_id)
-          where channel = $1 and external_id = $2`,
-        [message.channel, message.externalId, status, error, costRecordId],
-      );
+    await this.convex.mutation('channels:markMessage', {
+      orgId,
+      channel: message.channel,
+      externalId: message.externalId,
+      status,
+      error,
+      costRecordId,
     });
   }
 
@@ -675,21 +658,10 @@ export class ChannelsService {
     channel: ChannelKind,
     phone: string,
   ): Promise<PendingRow | null> {
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query<{
-        id: string;
-        cost_record_id: string;
-        state: 'awaiting_amount' | 'awaiting_job';
-        candidates: ProposedJob[];
-      }>(
-        `select id, cost_record_id, state, candidates
-           from channel_pending_confirm
-          where channel = $1 and phone_e164 = $2 and expires_at > now()`,
-        [channel, phone],
-      );
-      const row = result.rows[0];
-      if (!row) return null;
-      return { ...row, phone, channel };
+    return await this.convex.query<PendingRow | null>('channels:pendingFor', {
+      orgId,
+      channel,
+      phone,
     });
   }
 
@@ -701,29 +673,14 @@ export class ChannelsService {
     state: 'awaiting_amount' | 'awaiting_job',
     candidates: ProposedJob[],
   ): Promise<void> {
-    await this.db.withOrg(worker.orgId, async (client) => {
-      await client.query(
-        `insert into channel_pending_confirm
-           (org_id, channel, worker_id, phone_e164, cost_record_id, state, candidates)
-         values ($1, $2, $3, $4, $5, $6, $7)
-         on conflict (channel, phone_e164) do update
-           set org_id = excluded.org_id,
-               worker_id = excluded.worker_id,
-               cost_record_id = excluded.cost_record_id,
-               state = excluded.state,
-               candidates = excluded.candidates,
-               created_at = now(),
-               expires_at = now() + interval '2 hours'`,
-        [
-          worker.orgId,
-          channel,
-          worker.workerId,
-          phone,
-          costRecordId,
-          state,
-          JSON.stringify(candidates),
-        ],
-      );
+    await this.convex.mutation('channels:savePending', {
+      orgId: worker.orgId,
+      workerId: worker.workerId,
+      channel,
+      phone,
+      costRecordId,
+      state,
+      candidates,
     });
   }
 
@@ -733,11 +690,10 @@ export class ChannelsService {
     phone: string,
   ): Promise<void> {
     if (!phone) return;
-    await this.db.withOrg(orgId, async (client) => {
-      await client.query(
-        `delete from channel_pending_confirm where channel = $1 and phone_e164 = $2`,
-        [channel, phone],
-      );
+    await this.convex.mutation('channels:clearPending', {
+      orgId,
+      channel,
+      phone,
     });
   }
 
@@ -745,12 +701,9 @@ export class ChannelsService {
     orgId: string,
     costRecordId: string,
   ): Promise<CostRow | null> {
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query<CostRow>(
-        `select id, amount_cents, currency, vendor_name_raw from cost_record where id = $1`,
-        [costRecordId],
-      );
-      return result.rows[0] ?? null;
+    return await this.convex.query<CostRow | null>('channels:loadCost', {
+      orgId,
+      costRecordId,
     });
   }
 
@@ -764,24 +717,13 @@ export class ChannelsService {
       ingestKey: string;
     },
   ): Promise<string> {
-    return this.db.withOrg(worker.orgId, async (client) => {
-      const result = await client.query<{ id: string }>(
-        `insert into cost_record
-           (org_id, source, cost_type, amount_cents, vendor_name_raw, description, incurred_on,
-            ingest_key)
-         values ($1, 'capture', 'material', $2, $3, $4, $5, $6)
-         on conflict (org_id, ingest_key) do update set updated_at = now()
-         returning id`,
-        [
-          worker.orgId,
-          input.amountCents,
-          input.vendor,
-          input.description,
-          input.incurredOn,
-          input.ingestKey,
-        ],
-      );
-      return result.rows[0].id;
+    return await this.convex.mutation<string>('channels:createCostRecord', {
+      orgId: worker.orgId,
+      amountCents: input.amountCents,
+      vendor: input.vendor,
+      description: input.description,
+      incurredOn: input.incurredOn,
+      ingestKey: input.ingestKey,
     });
   }
 

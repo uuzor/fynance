@@ -1,5 +1,6 @@
 'use client'
 
+import Image from 'next/image'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import {
@@ -15,15 +16,9 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react'
-import {
-  WHY_OPTIONS,
-  usd,
-  type Candidate,
-  type QueueItem,
-} from '@/lib/data'
+import { WHY_OPTIONS, usd, type Candidate, type QueueItem } from '@/lib/data'
+import { useJobs } from '@/lib/jobs-store'
 import { cn } from '@/lib/utils'
-import { useReadData } from '@/lib/read-data'
-import { AttachmentImage } from '../attachment-image'
 import { useQueue } from '../queue-store'
 import {
   CandidateReason,
@@ -63,6 +58,7 @@ interface ItemPaneProps {
   whyPrompt: { resolutionId: string; label: string } | null
   onWhy: (reason: string) => void
   onSkipWhy: () => void
+  onNotice: (text: string) => void
   mobile?: boolean
   onRequestClose?: () => void
   onOpenActions?: () => void
@@ -81,12 +77,14 @@ function Field({
   onChange,
   onCommit,
   inputMode,
+  disabled = false,
 }: {
   label: string
   value: string
   onChange: (v: string) => void
   onCommit: () => void
   inputMode?: 'decimal'
+  disabled?: boolean
 }) {
   return (
     <label className="block">
@@ -94,6 +92,7 @@ function Field({
       <input
         value={value}
         inputMode={inputMode}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onCommit}
         onKeyDown={(e) => {
@@ -102,7 +101,7 @@ function Field({
             e.currentTarget.blur()
           }
         }}
-        className="focus-ring -mx-1.5 mt-0.5 h-[40px] w-[calc(100%+12px)] rounded-[8px] bg-transparent px-1.5 text-base text-snow outline-none transition-colors hover:bg-soft-2 focus:bg-soft"
+        className="focus-ring -mx-1.5 mt-0.5 h-[40px] w-[calc(100%+12px)] rounded-[8px] bg-transparent px-1.5 text-base text-snow outline-none transition-colors hover:bg-soft-2 focus:bg-soft disabled:cursor-not-allowed disabled:text-steel disabled:hover:bg-transparent"
       />
     </label>
   )
@@ -132,16 +131,21 @@ export function ItemPane(props: ItemPaneProps) {
     whyPrompt,
     onWhy,
     onSkipWhy,
+    onNotice,
     mobile = false,
     onRequestClose,
     onOpenActions,
     onOpenContext,
   } = props
 
-  const { state, correctField, nudge } = useQueue()
-  const { jobs, findJob } = useReadData()
+  const { state, correctField, nudgeItem } = useQueue()
+  const { jobs, findJob } = useJobs()
   const [draft, setDraft] = useState(item.fields)
   const [zoom, setZoom] = useState(false)
+
+  useEffect(() => {
+    setDraft(item.fields)
+  }, [item.id, item.fields])
 
   useEffect(() => {
     if (!zoom) return
@@ -154,13 +158,16 @@ export function ItemPane(props: ItemPaneProps) {
 
   const edits = state.corrections.filter((c) => c.itemId === item.id)
   const isDuplicate = item.status === 'duplicate'
+  const isLabour = item.kind === 'time_entry'
+  const canSplit = !isLabour && !isDuplicate
   const targetCandidate = item.candidates.find((c) => c.jobId === targetJobId)
-  const targetJob = targetJobId ? findJob(targetJobId) : null
+  const targetJob = targetJobId ? findJob(targetJobId) : undefined
 
-  const commit = (field: 'vendor' | 'amount' | 'date') => {
+  const commit = async (field: 'vendor' | 'amount' | 'date') => {
     const value = draft[field]
-    if (value.trim() !== item.fields[field]) {
-      correctField(item.id, field, value)
+    if (value.trim() === item.fields[field]) return
+    if (await correctField(item.id, field, value)) {
+      onNotice(`Corrected ${field} — saved`)
     }
   }
 
@@ -187,13 +194,17 @@ export function ItemPane(props: ItemPaneProps) {
     reasonLine = (
       <>
         Duplicate of <span className="num text-chalk">{item.duplicateOf.ref}</span> · {item.duplicateOf.vendor}{' '}
-        {usd(item.duplicateOf.amount)} · {item.duplicateOf.dayLabel}, on {item.duplicateOf.jobId}.
+        {usd(item.duplicateOf.amount)} · {item.duplicateOf.dayLabel}, on {findJob(item.duplicateOf.jobId)?.id ?? item.duplicateOf.jobId.slice(0, 8)}.
       </>
     )
   } else if (!targetJobId || !targetJob) {
     reasonLine = item.waitingOn
       ? `Waiting on ${item.waitingOn.name.split(' ')[0]} since ${item.waitingOn.askedAt}. Pick a job (1–${item.candidates.length}) to assign it now.`
-      : `Pick a suggested job (1–${item.candidates.length}) to enable confirm.`
+      : isLabour
+        ? 'Pick a job with Reassign to place this labour entry.'
+        : item.candidates.length > 0
+          ? `Pick a suggested job (1–${item.candidates.length}) to enable confirm.`
+          : 'No suggested job — press R to pick one.'
   } else {
     reasonLine = (
       <>
@@ -318,9 +329,10 @@ export function ItemPane(props: ItemPaneProps) {
                 className="focus-ring hair group relative h-[180px] w-full overflow-hidden rounded-[12px] bg-charcoal sm:h-[220px]"
                 aria-label={`Enlarge receipt photo for ${item.vendor}`}
               >
-                <AttachmentImage
+                <Image
                   src={item.receipt}
                   alt={item.receiptAlt ?? `Receipt for ${item.vendor}`}
+                  fill
                   sizes="200px"
                   className="object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
                 />
@@ -340,20 +352,33 @@ export function ItemPane(props: ItemPaneProps) {
 
             <div className="min-w-0">
               <div className="mb-1.5 flex items-center justify-between">
-                <Eyebrow>Extracted</Eyebrow>
-                <span className="text-2xs text-steel">edit any field</span>
+                <Eyebrow>{isLabour ? 'Timesheet' : 'Extracted'}</Eyebrow>
+                <span className="text-2xs text-steel">{isLabour ? 'read-only' : 'edit any field'}</span>
               </div>
               <div className="space-y-1.5">
-                <Field label="Vendor" value={draft.vendor} onChange={(v) => setDraft((d) => ({ ...d, vendor: v }))} onCommit={() => commit('vendor')} />
+                <Field
+                  label={isLabour ? 'Worker' : 'Vendor'}
+                  value={draft.vendor}
+                  disabled={isLabour}
+                  onChange={(v) => setDraft((d) => ({ ...d, vendor: v }))}
+                  onCommit={() => commit('vendor')}
+                />
                 <div className="grid grid-cols-2 gap-2.5">
                   <Field
-                    label="Amount"
+                    label={isLabour ? 'Labour cost' : 'Amount'}
                     value={draft.amount}
                     inputMode="decimal"
+                    disabled={isLabour}
                     onChange={(v) => setDraft((d) => ({ ...d, amount: v }))}
                     onCommit={() => commit('amount')}
                   />
-                  <Field label="Date" value={draft.date} onChange={(v) => setDraft((d) => ({ ...d, date: v }))} onCommit={() => commit('date')} />
+                  <Field
+                    label="Date"
+                    value={draft.date}
+                    disabled={isLabour}
+                    onChange={(v) => setDraft((d) => ({ ...d, date: v }))}
+                    onCommit={() => commit('date')}
+                  />
                 </div>
               </div>
               <div className="mt-2.5 space-y-1 text-2xs leading-relaxed text-steel">
@@ -362,6 +387,8 @@ export function ItemPane(props: ItemPaneProps) {
                     <SourceChip kind="qbo" />
                     <span className="num text-fog">{item.qbo.id}</span> · synced {item.qbo.synced}
                   </p>
+                ) : isLabour ? (
+                  <p>Imported from Jobber timesheets. Assign it to the job it belongs to.</p>
                 ) : (
                   <p>{item.receipt ? 'Read from the receipt photo' : 'Read from the message — no photo to read'}</p>
                 )}
@@ -409,6 +436,13 @@ export function ItemPane(props: ItemPaneProps) {
                   ) : null}
                 </div>
               </div>
+            ) : isLabour ? (
+              <div>
+                <Eyebrow>Source</Eyebrow>
+                <p className="mt-2 text-base leading-snug text-chalk">
+                  Timesheet from Jobber. No job was attached, so the labour cost has nowhere to land.
+                </p>
+              </div>
             ) : null}
 
             {item.waitingOn ? (
@@ -421,7 +455,7 @@ export function ItemPane(props: ItemPaneProps) {
                 <div className="mt-2 flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void nudge(item.id)}
+                    onClick={() => void nudgeItem(item.id)}
                     className="focus-ring hair h-[36px] rounded-[8px] px-2 text-xs text-chalk transition-colors hover:bg-soft"
                   >
                     Remind once
@@ -441,12 +475,19 @@ export function ItemPane(props: ItemPaneProps) {
                   <span className="text-chalk">
                     {item.duplicateOf.vendor} {usd(item.duplicateOf.amount)} · {item.duplicateOf.dayLabel}
                   </span>
-                  <Link
-                    href={`/jobs/${item.duplicateOf.jobId}`}
-                    className="focus-ring num rounded-[6px] text-arc hover:underline"
-                  >
-                    {item.duplicateOf.ref} · on {item.duplicateOf.jobId} ▸
-                  </Link>
+                  {item.duplicateOf.jobId ? (
+                    <Link
+                      href={`/app/jobs/${item.duplicateOf.jobId}`}
+                      className="focus-ring num rounded-[6px] text-arc hover:underline"
+                    >
+                      {item.duplicateOf.ref} · on{' '}
+                      {findJob(item.duplicateOf.jobId)?.id ??
+                        item.duplicateOf.jobId.slice(0, 8)}{' '}
+                      ▸
+                    </Link>
+                  ) : (
+                    <span className="num text-2xs text-steel">{item.duplicateOf.ref}</span>
+                  )}
                 </div>
               </div>
             ) : null}
@@ -472,7 +513,7 @@ export function ItemPane(props: ItemPaneProps) {
                         className="focus-ring h-[48px] min-w-0 flex-1 rounded-[10px] bg-charcoal px-2 text-base text-snow"
                       >
                         {jobs.map((j) => (
-                          <option key={j.id} value={j.id}>
+                          <option key={j.uuid ?? j.id} value={j.uuid ?? j.id}>
                             {j.id} · {j.name}
                           </option>
                         ))}
@@ -505,7 +546,16 @@ export function ItemPane(props: ItemPaneProps) {
                         onSplitRowsChange([
                           ...splitRows,
                           {
-                            jobId: jobs.find((j) => !splitRows.some((r) => r.jobId === j.id))?.id ?? jobs[0]?.id ?? '',
+                            jobId:
+                              jobs.find(
+                                (job) =>
+                                  !splitRows.some(
+                                    (row) => row.jobId === (job.uuid ?? job.id),
+                                  ),
+                              )?.uuid ??
+                              jobs[0]?.uuid ??
+                              jobs[0]?.id ??
+                              '',
                             amount: '',
                           },
                         ])
@@ -544,13 +594,14 @@ export function ItemPane(props: ItemPaneProps) {
                 </div>
                 <ul className="hair rounded-[12px] p-1.5">
                   {jobs.map((j, i) => {
-                    const cand = item.candidates.find((c) => c.jobId === j.id)
+                    const jobId = j.uuid ?? j.id
+                    const cand = item.candidates.find((c) => c.jobId === jobId)
                     return (
-                      <li key={j.id}>
+                      <li key={jobId}>
                         <button
                           type="button"
-                          onClick={() => onPickerSelect(j.id)}
-                          onMouseEnter={() => onPreviewJob(j.id)}
+                          onClick={() => onPickerSelect(jobId)}
+                          onMouseEnter={() => onPreviewJob(jobId)}
                           className="focus-ring flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-3 text-left transition-colors hover:bg-soft"
                         >
                           <span className="kbd">{i + 1}</span>
@@ -572,7 +623,9 @@ export function ItemPane(props: ItemPaneProps) {
             ) : (
               <div>
                 <div className="mb-2.5 flex items-center justify-between">
-                  <Eyebrow>{isDuplicate ? 'Possible job' : 'Suggested jobs'}</Eyebrow>
+                  <Eyebrow>
+                    {isDuplicate ? 'Possible job' : isLabour ? 'Assign to a job' : 'Suggested jobs'}
+                  </Eyebrow>
                 </div>
                 <div className="space-y-3">
                   {item.candidates.map((c, i) => {
@@ -614,12 +667,15 @@ export function ItemPane(props: ItemPaneProps) {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
                               <span className="truncate text-base font-[450] text-snow">
-                                {job?.id ?? c.jobId} {job?.name ?? 'Job'}
+                                {job?.id ?? c.reference ?? c.jobNumber ?? c.jobId.slice(0, 8)}{' '}
+                                {job?.name ?? c.label ?? 'Job'}
                               </span>
                               <ConfidenceDots level={c.confidence} />
                             </div>
                             <div className="mt-0.5 text-2xs text-steel">
-                              {job?.customer ?? ''} · {job?.address ?? ''} · {job?.statusNote ?? ''}
+                              {job
+                                ? `${job.customer} · ${job.address} · ${job.statusNote}`
+                                : c.customer ?? 'Open the job to see its details'}
                             </div>
                             <div className="mt-2">
                               <CandidateReason candidate={c} />
@@ -707,11 +763,15 @@ export function ItemPane(props: ItemPaneProps) {
                 <button
                   type="button"
                   className="btn-bone h-[46px] min-w-0 flex-1 px-3 text-sm"
-                  onClick={onConfirm}
+                  onClick={isDuplicate ? onDismiss : onConfirm}
                   disabled={!isDuplicate && !targetJobId}
                 >
                   <span className="truncate">
-                    {isDuplicate ? 'Confirm duplicate' : targetJobId ? `Confirm to ${targetJobId}` : 'Confirm'}
+                    {isDuplicate
+                      ? 'Dismiss duplicate'
+                      : targetJobId
+                        ? `Confirm to ${targetJob?.id ?? targetJobId.slice(0, 8)}`
+                        : 'Confirm'}
                   </span>
                 </button>
                 <button
@@ -728,29 +788,21 @@ export function ItemPane(props: ItemPaneProps) {
             <>
               <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
                 {isDuplicate ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn-bone h-[42px] shrink-0 px-4 text-sm sm:h-[46px] sm:px-5 sm:text-base"
-                      onClick={onConfirm}
-                    >
-                      Confirm duplicate <span className="num hidden text-sm text-ink/55 sm:inline">↵</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost h-[42px] shrink-0 px-3.5 text-sm sm:h-[46px] sm:px-4 sm:text-base"
-                      onClick={onDismiss}
-                    >
-                      Not a duplicate <span className="hidden sm:inline-flex"><Kbd>D</Kbd></span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    className="btn-bone h-[42px] shrink-0 px-4 text-sm sm:h-[46px] sm:px-5 sm:text-base"
+                    onClick={onDismiss}
+                  >
+                    Dismiss duplicate <span className="num hidden text-sm text-ink/55 sm:inline">D</span>
+                  </button>
                 ) : targetJobId ? (
                   <button
                     type="button"
                     className="btn-bone h-[42px] shrink-0 px-4 text-sm sm:h-[46px] sm:px-5 sm:text-base"
                     onClick={onConfirm}
                   >
-                    Confirm to {targetJobId} <span className="num hidden text-sm text-ink/55 sm:inline">↵</span>
+                    Confirm to {targetJob?.id ?? targetJobId.slice(0, 8)}{' '}
+                    <span className="num hidden text-sm text-ink/55 sm:inline">↵</span>
                   </button>
                 ) : (
                   <button
@@ -769,7 +821,7 @@ export function ItemPane(props: ItemPaneProps) {
                 >
                   Reassign <span className="hidden sm:inline-flex"><Kbd>R</Kbd></span>
                 </button>
-                {!isDuplicate ? (
+                {canSplit ? (
                   <button
                     type="button"
                     className="btn-ghost h-[42px] shrink-0 px-3.5 text-sm sm:h-[46px] sm:px-4 sm:text-base"
@@ -818,9 +870,10 @@ export function ItemPane(props: ItemPaneProps) {
             className="hair relative h-[82vh] w-full max-w-[680px] overflow-hidden rounded-[16px] bg-void"
             onClick={(e) => e.stopPropagation()}
           >
-            <AttachmentImage
+            <Image
               src={item.receipt}
               alt={item.receiptAlt ?? `Receipt for ${item.vendor}`}
+              fill
               sizes="540px"
               className="object-contain"
             />

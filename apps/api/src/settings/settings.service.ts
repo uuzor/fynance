@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { DbService } from '../db/db.service.js';
-import { resolveActorId } from '../tenancy/actor.js';
+import { ConvexService } from '../db/convex.service.js';
+import { requestActorId } from '../tenancy/actor.js';
 
 export const ALERT_TYPES = [
   'margin_deterioration',
@@ -14,6 +14,9 @@ export type AlertType = (typeof ALERT_TYPES)[number];
 export type DuplicateMode = 'auto' | 'confirm';
 export type WriteOffMode = 'ignore' | 'write_off';
 export type BatchMode = 'manual' | 'auto_on_close';
+export type BatchExecution = 'auto' | 'live' | 'dry_run';
+export type ReceiptFollowUp = 'nudge_sender' | 'alert_only';
+export type ChangeOrderMode = 'manual' | 'auto_draft' | 'off';
 export type ChannelKind = 'sms' | 'whatsapp';
 
 export interface OrgSettings {
@@ -32,6 +35,9 @@ export interface OrgSettings {
   writeOffMode: WriteOffMode;
   writeOffRequiresReason: boolean;
   batchMode: BatchMode;
+  batchExecution: BatchExecution;
+  receiptFollowUp: ReceiptFollowUp;
+  changeOrderMode: ChangeOrderMode;
   defaultChannel: ChannelKind;
   smsEnabled: boolean;
   whatsappEnabled: boolean;
@@ -55,6 +61,9 @@ interface SettingsRow {
   write_off_mode: string;
   write_off_requires_reason: boolean;
   batch_mode: string;
+  batch_execution: string;
+  receipt_follow_up: string;
+  change_order_mode: string;
   default_channel: string;
   sms_enabled: boolean;
   whatsapp_enabled: boolean;
@@ -86,7 +95,10 @@ export const SETTINGS_DEFAULTS: OrgSettings = {
   writeOffMode: 'write_off',
   writeOffRequiresReason: true,
   batchMode: 'manual',
-  defaultChannel: 'sms',
+  batchExecution: 'auto',
+  receiptFollowUp: 'nudge_sender',
+  changeOrderMode: 'manual',
+  defaultChannel: 'whatsapp',
   smsEnabled: true,
   whatsappEnabled: true,
   updatedBy: null,
@@ -109,6 +121,9 @@ const EDITABLE_KEYS = [
   'writeOffMode',
   'writeOffRequiresReason',
   'batchMode',
+  'batchExecution',
+  'receiptFollowUp',
+  'changeOrderMode',
   'defaultChannel',
   'smsEnabled',
   'whatsappEnabled',
@@ -138,6 +153,9 @@ function toSettings(row: SettingsRow | null | undefined): OrgSettings {
     writeOffMode: row.write_off_mode as WriteOffMode,
     writeOffRequiresReason: row.write_off_requires_reason,
     batchMode: row.batch_mode as BatchMode,
+    batchExecution: row.batch_execution as BatchExecution,
+    receiptFollowUp: row.receipt_follow_up as ReceiptFollowUp,
+    changeOrderMode: row.change_order_mode as ChangeOrderMode,
     defaultChannel: row.default_channel as ChannelKind,
     smsEnabled: row.sms_enabled,
     whatsappEnabled: row.whatsapp_enabled,
@@ -255,6 +273,22 @@ export function normaliseSettingsPatch(
     next.writeOffRequiresReason = asBoolean('writeOffRequiresReason', input.writeOffRequiresReason);
   }
   if ('batchMode' in input) next.batchMode = asEnum('batchMode', input.batchMode, ['manual', 'auto_on_close']);
+  if ('batchExecution' in input) {
+    next.batchExecution = asEnum('batchExecution', input.batchExecution, ['auto', 'live', 'dry_run']);
+  }
+  if ('receiptFollowUp' in input) {
+    next.receiptFollowUp = asEnum('receiptFollowUp', input.receiptFollowUp, [
+      'nudge_sender',
+      'alert_only',
+    ]);
+  }
+  if ('changeOrderMode' in input) {
+    next.changeOrderMode = asEnum('changeOrderMode', input.changeOrderMode, [
+      'manual',
+      'auto_draft',
+      'off',
+    ]);
+  }
   if ('defaultChannel' in input) {
     next.defaultChannel = asEnum('defaultChannel', input.defaultChannel, ['sms', 'whatsapp']);
   }
@@ -282,100 +316,44 @@ export function normaliseSettingsPatch(
 
 @Injectable()
 export class SettingsService {
-  constructor(private readonly db: DbService) {}
+  constructor(private readonly convex: ConvexService) {}
 
   async get(orgId: string): Promise<OrgSettings> {
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query<SettingsRow>(
-        `select ${COLUMNS} from org_settings where org_id = $1`,
-        [orgId],
-      );
-      return toSettings(result.rows[0]);
-    });
+    return await this.convex.query<OrgSettings>('settings:get', { orgId });
   }
 
-  async update(orgId: string, body: unknown): Promise<OrgSettings> {
-    return this.db.withOrg(orgId, async (client) => {
-      const current = await client.query<SettingsRow>(
-        `select ${COLUMNS} from org_settings where org_id = $1 for update`,
-        [orgId],
-      );
-      const before = toSettings(current.rows[0]);
-      const { settings, changed } = normaliseSettingsPatch(body, before);
-      if (Object.keys(changed).length === 0) return before;
+  async update(orgId: string, body: unknown, currentOverride?: OrgSettings): Promise<OrgSettings> {
+    const before = currentOverride ?? (await this.get(orgId));
+    const { settings, changed } = normaliseSettingsPatch(body, before);
+    if (Object.keys(changed).length === 0) return before;
 
-      // Attribute the change to the signed-in session (or fallback for internal calls).
-      const actorId = await resolveActorId(client, orgId);
-
-      const saved = await client.query<SettingsRow>(
-        `insert into org_settings (
-           org_id, duplicate_mode, duplicate_window_days, auto_propose_enabled,
-           auto_propose_threshold, ask_threshold, unmatched_after_hours,
-           receipt_required_above_cents, margin_deterioration_pct,
-           quiet_hours_start, quiet_hours_end, reminders_per_day, notification_kinds,
-           write_off_mode, write_off_requires_reason, batch_mode,
-           default_channel, sms_enabled, whatsapp_enabled, updated_by, updated_at
-         ) values (
-           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb,
-           $14, $15, $16, $17, $18, $19, $20, now()
-         )
-         on conflict (org_id) do update set
-           duplicate_mode = excluded.duplicate_mode,
-           duplicate_window_days = excluded.duplicate_window_days,
-           auto_propose_enabled = excluded.auto_propose_enabled,
-           auto_propose_threshold = excluded.auto_propose_threshold,
-           ask_threshold = excluded.ask_threshold,
-           unmatched_after_hours = excluded.unmatched_after_hours,
-           receipt_required_above_cents = excluded.receipt_required_above_cents,
-           margin_deterioration_pct = excluded.margin_deterioration_pct,
-           quiet_hours_start = excluded.quiet_hours_start,
-           quiet_hours_end = excluded.quiet_hours_end,
-           reminders_per_day = excluded.reminders_per_day,
-           notification_kinds = excluded.notification_kinds,
-           write_off_mode = excluded.write_off_mode,
-           write_off_requires_reason = excluded.write_off_requires_reason,
-           batch_mode = excluded.batch_mode,
-           default_channel = excluded.default_channel,
-           sms_enabled = excluded.sms_enabled,
-           whatsapp_enabled = excluded.whatsapp_enabled,
-           updated_by = excluded.updated_by,
-           updated_at = now()
-         returning ${COLUMNS}`,
-        [
-          orgId,
-          settings.duplicateMode,
-          settings.duplicateWindowDays,
-          settings.autoProposeEnabled,
-          settings.autoProposeThreshold,
-          settings.askThreshold,
-          settings.unmatchedAfterHours,
-          settings.receiptRequiredAboveCents,
-          settings.marginDeteriorationPct,
-          settings.quietHoursStart,
-          settings.quietHoursEnd,
-          settings.remindersPerDay,
-          JSON.stringify(settings.notificationKinds),
-          settings.writeOffMode,
-          settings.writeOffRequiresReason,
-          settings.batchMode,
-          settings.defaultChannel,
-          settings.smsEnabled,
-          settings.whatsappEnabled,
-          actorId,
-        ],
-      );
-
-      const beforeChanged = Object.fromEntries(
-        Object.keys(changed).map((key) => [key, before[key as EditableKey]]),
-      );
-      await client.query(
-        `insert into audit_log
-           (org_id, actor_type, actor_id, action, entity_type, entity_id, before, after)
-         values ($1, 'user', $2, 'org_settings.update', 'org_settings', $1, $3::jsonb, $4::jsonb)`,
-        [orgId, actorId, JSON.stringify(beforeChanged), JSON.stringify(changed)],
-      );
-
-      return toSettings(saved.rows[0]);
+    return await this.convex.mutation<OrgSettings>('settings:update', {
+      orgId,
+      settings: {
+        duplicateMode: settings.duplicateMode,
+        duplicateWindowDays: settings.duplicateWindowDays,
+        autoProposeEnabled: settings.autoProposeEnabled,
+        autoProposeThreshold: settings.autoProposeThreshold,
+        askThreshold: settings.askThreshold,
+        unmatchedAfterHours: settings.unmatchedAfterHours,
+        receiptRequiredAboveCents: settings.receiptRequiredAboveCents,
+        marginDeteriorationPct: settings.marginDeteriorationPct,
+        quietHoursStart: settings.quietHoursStart,
+        quietHoursEnd: settings.quietHoursEnd,
+        remindersPerDay: settings.remindersPerDay,
+        notificationKinds: settings.notificationKinds,
+        writeOffMode: settings.writeOffMode,
+        writeOffRequiresReason: settings.writeOffRequiresReason,
+        batchMode: settings.batchMode,
+        batchExecution: settings.batchExecution,
+        receiptFollowUp: settings.receiptFollowUp,
+        changeOrderMode: settings.changeOrderMode,
+        defaultChannel: settings.defaultChannel,
+        smsEnabled: settings.smsEnabled,
+        whatsappEnabled: settings.whatsappEnabled,
+      },
+      changed,
+      actorId: requestActorId(orgId),
     });
   }
 }

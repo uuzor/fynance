@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import type { DbService } from '../db/db.service.js';
+import type { ConvexService } from '../db/convex.service.js';
 import {
   MonthExportService,
   monthExportToCsv,
@@ -8,94 +8,69 @@ import {
   type MonthExport,
 } from './month-export.service.js';
 
-function fakeDb() {
-  const queries: Array<{ sql: string; params: unknown[] }> = [];
-  const client = {
-    query: vi.fn(async (sql: string, params: unknown[] = []) => {
-      queries.push({ sql, params });
-      if (sql.includes('from cost_record cr\n               left join cost_allocation')) {
-        return {
-          rows: [
-            {
-              id: 'c1',
-              incurred_on: '2026-12-04',
-              amount_cents: 12500,
-              allocated_cents: 12500,
-              vendor_name_raw: 'Home Depot, Inc.',
-              description: 'Supply "run"',
-              status: 'matched',
-              source: 'capture',
-              source_provider: 'whatsapp',
-              source_external_id: null,
-              job_id: 'j1',
-              job_label: 'Patio',
-              job_number: '1042',
-              reference: 'REF-1042',
-              write_back_status: 'succeeded',
-              external_id: 'Q1',
-              reason: null,
-            },
-          ],
-        };
-      }
-      if (sql.includes("match_method like 'write_off:%'")) {
-        return {
-          rows: [
-            {
-              id: 'w1',
-              incurred_on: '2026-12-09',
-              amount_cents: 4200,
-              vendor_name_raw: 'Site One',
-              description: 'Edging',
-              reason: 'duplicate',
-            },
-          ],
-        };
-      }
-      if (sql.includes('from job j\n               left join job_cost_summary')) {
-        return {
-          rows: [
-            {
-              id: 'j1',
-              job_number: '1042',
-              reference: 'REF-1042',
-              label: 'Patio',
-              status: 'completed',
-              completed_at: '2026-12-20T15:00:00Z',
-              budget_cents: 500000,
-              known_cents: 420000,
-              variance_cents: 80000,
-              margin_pct: '16.00',
-            },
-          ],
-        };
-      }
-      if (sql.includes('from outbox o')) {
-        return {
-          rows: [
-            {
-              batch_id: 'QBO-2612-ABCD',
-              trigger: 'manual',
-              created_at: '2026-12-21T10:00:00Z',
-              entries: 2,
-              succeeded: 2,
-              needs_attention: 0,
-              total_cents: 22500,
-              succeeded_cents: 22500,
-              quickbooks_ids: ['Q1', 'Q2'],
-            },
-          ],
-        };
-      }
-      return { rows: [] };
-    }),
+function fakeConvex() {
+  const data = {
+    costs: [
+      {
+        id: 'c1',
+        incurred_on: '2026-12-04',
+        amount_cents: 12500,
+        allocated_cents: 12500,
+        vendor_name_raw: 'Home Depot, Inc.',
+        description: 'Supply "run"',
+        status: 'matched',
+        source: 'capture',
+        source_provider: 'whatsapp',
+        source_external_id: null,
+        job_id: 'j1',
+        job_label: 'Patio',
+        job_number: '1042',
+        reference: 'REF-1042',
+        write_back_status: 'succeeded',
+        external_id: 'Q1',
+        reason: null,
+      },
+    ],
+    writtenOff: [
+      {
+        id: 'w1',
+        incurred_on: '2026-12-09',
+        amount_cents: 4200,
+        vendor_name_raw: 'Site One',
+        description: 'Edging',
+        reason: 'duplicate',
+      },
+    ],
+    closedJobs: [
+      {
+        id: 'j1',
+        job_number: '1042',
+        reference: 'REF-1042',
+        label: 'Patio',
+        status: 'completed',
+        completed_at: '2026-12-20T15:00:00Z',
+        budget_cents: 500000,
+        known_cents: 420000,
+        variance_cents: 80000,
+        margin_pct: '16.00',
+      },
+    ],
+    batches: [
+      {
+        batchId: 'QBO-2612-ABCD',
+        trigger: 'manual',
+        createdAt: '2026-12-21T10:00:00Z',
+        entries: 2,
+        succeeded: 2,
+        needsAttention: 0,
+        totalCents: 22500,
+        succeededCents: 22500,
+        quickBooksIds: ['Q1', 'Q2'],
+      },
+    ],
   };
-  const db = {
-    withOrg: vi.fn(async (_org: string, callback: (c: typeof client) => Promise<unknown>) =>
-      callback(client),
-    ),
-  };
-  return { db, client, queries };
+  const query = vi.fn().mockResolvedValue(data);
+  return { convex: { query }, query };
 }
 
 describe('parseMonth', () => {
@@ -119,24 +94,27 @@ describe('parseMonth', () => {
 });
 
 describe('MonthExportService', () => {
-  it('validates the month before hitting the database', async () => {
-    const { db } = fakeDb();
-    const service = new MonthExportService(db as unknown as DbService);
+  it('validates the month before hitting Convex', async () => {
+    const { convex, query } = fakeConvex();
+    const service = new MonthExportService(convex as unknown as ConvexService);
     await expect(service.build('org-1', '2026-99')).rejects.toBeInstanceOf(
       BadRequestException,
     );
-    expect(db.withOrg).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
   });
 
   it('builds costs, written-off items, closed jobs and batch receipts', async () => {
-    const { db, queries } = fakeDb();
-    const service = new MonthExportService(db as unknown as DbService);
+    const { convex, query } = fakeConvex();
+    const service = new MonthExportService(convex as unknown as ConvexService);
     const result = await service.build('org-1', '2026-12');
 
     expect(result.month).toBe('2026-12');
     expect(result.period).toEqual({ start: '2026-12-01', end: '2027-01-01' });
-    expect(queries).toHaveLength(4);
-    expect(queries.every((query) => query.params[0] === '2026-12-01')).toBe(true);
+    expect(query).toHaveBeenCalledWith('accounting:monthExportData', {
+      orgId: 'org-1',
+      start: '2026-12-01',
+      end: '2027-01-01',
+    });
     expect(result.summary).toMatchObject({
       costRecords: 1,
       allocatedCents: 12500,

@@ -45,6 +45,8 @@ describe('rateLimitConfigFromEnv', () => {
       apiWindowMs: 60_000,
       loginMax: 10,
       loginWindowMs: 900_000,
+      leadMax: 5,
+      leadWindowMs: 600_000,
     });
     expect(
       rateLimitConfigFromEnv({
@@ -58,6 +60,8 @@ describe('rateLimitConfigFromEnv', () => {
       apiWindowMs: 30_000,
       loginMax: 10,
       loginWindowMs: 900_000,
+      leadMax: 5,
+      leadWindowMs: 600_000,
     });
   });
 });

@@ -9,13 +9,19 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { OrgGuard, OrgId } from '../tenancy/org-context.js';
+import { OrgGuard, OrgId, Roles } from '../tenancy/org-context.js';
 import { JobsService } from './jobs.service.js';
 
 @Controller('jobs')
 @UseGuards(OrgGuard)
 export class JobsController {
   constructor(private readonly jobs: JobsService) {}
+
+  @Post()
+  @Roles('owner', 'office')
+  create(@OrgId() orgId: string, @Body() body: unknown) {
+    return this.jobs.create(orgId, body);
+  }
 
   @Get()
   list(

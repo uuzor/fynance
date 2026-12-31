@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DbService } from '../db/db.service.js';
+import type { ConvexService } from '../db/convex.service.js';
 import { ConnectionsService, normaliseReturnTo } from './connections.service.js';
 
 const ORG_ID = 'f1a2b3c4-0000-4000-8000-000000000001';
@@ -13,76 +13,54 @@ interface StateRecord {
   returnTo: string;
 }
 
-function fakeDb() {
+function fakeConvex() {
   const states = new Map<string, StateRecord>();
-  const executed: string[] = [];
+  const calls: Array<{ path: string; args: Record<string, unknown> }> = [];
 
-  const handler = async (sql: string, params: unknown[] = []) => {
-    executed.push(sql);
-    if (sql.includes('delete from oauth_state where expires_at <= now()')) {
-      return { rows: [], rowCount: 0 };
+  const query = vi.fn(async (path: string, args: Record<string, unknown>) => {
+    calls.push({ path, args });
+    if (path === 'connections:stateReturnTo') {
+      return states.get(String(args.state))?.returnTo ?? null;
     }
-    if (sql.includes('insert into oauth_state')) {
-      const provider = sql.includes("'quickbooks'") ? 'quickbooks' : 'jobber';
-      states.set(String(params[0]), {
-        state: String(params[0]),
-        orgId: String(params[1]),
-        provider,
-        codeVerifier: String(params[2]),
-        redirectUri: String(params[3]),
-        returnTo: String(params[4]),
+    return null;
+  });
+
+  const mutation = vi.fn(async (path: string, args: Record<string, unknown>) => {
+    calls.push({ path, args });
+    if (path === 'connections:createState') {
+      states.set(String(args.state), {
+        state: String(args.state),
+        orgId: String(args.orgId),
+        provider: String(args.provider),
+        codeVerifier: String(args.codeVerifier),
+        redirectUri: String(args.redirectUri),
+        returnTo: String(args.returnTo),
       });
-      return { rows: [], rowCount: 1 };
+      return null;
     }
-    if (sql.includes('delete from oauth_state')) {
-      const state = String(params[0]);
-      const record = states.get(state);
-      if (!record || !sql.includes(`provider = '${record.provider}'`)) {
-        return { rows: [], rowCount: 0 };
-      }
-      states.delete(state);
-      if (sql.includes('returning code_verifier')) {
-        return {
-          rows: [
-            {
-              code_verifier: record.codeVerifier,
-              redirect_uri: record.redirectUri,
-              return_to: record.returnTo,
-            },
-          ],
-          rowCount: 1,
-        };
-      }
+    if (path === 'connections:consumeState') {
+      const record = states.get(String(args.state));
+      if (!record || record.provider !== args.provider) return null;
+      states.delete(record.state);
       return {
-        rows: [{ redirect_uri: record.redirectUri, return_to: record.returnTo }],
-        rowCount: 1,
+        org_id: record.orgId,
+        code_verifier: record.codeVerifier,
+        redirect_uri: record.redirectUri,
+        return_to: record.returnTo,
       };
     }
-    if (sql.includes('select return_to from oauth_state')) {
-      const record = states.get(String(params[0]));
-      return {
-        rows: record ? [{ return_to: record.returnTo }] : [],
-        rowCount: record ? 1 : 0,
-      };
-    }
-    if (sql.includes('insert into connection')) {
-      return { rows: [{ id: 'conn-1' }], rowCount: 1 };
-    }
-    if (sql.includes('insert into connection_credential')) {
-      return { rows: [], rowCount: 1 };
-    }
-    if (sql.includes('from connection_credential')) {
-      return { rows: [], rowCount: 0 };
-    }
-    return { rows: [], rowCount: 0 };
-  };
+    if (path === 'connections:upsertConnection') return 'conn-1';
+    if (path === 'connections:storeCredential') return null;
+    return null;
+  });
 
-  const client = { query: handler };
-  const db = {
-    query: handler,
-    withOrg: async (_orgId: string, fn: (c: typeof client) => Promise<unknown>) => fn(client),
+  return {
+    convex: { query, mutation } as unknown as ConvexService,
+    states,
+    calls,
+    query,
+    mutation,
   };
-  return { db: db as unknown as DbService, states, executed };
 }
 
 function stubProviderEnv() {
@@ -102,7 +80,9 @@ describe('ConnectionsService OAuth flows', () => {
 
   it('normalises app-relative return paths and rejects absolute URLs', () => {
     expect(normaliseReturnTo(undefined)).toBe('/app/connections');
-    expect(normaliseReturnTo('/onboarding?step=jobber')).toBe('/onboarding?step=jobber');
+    expect(normaliseReturnTo('/onboarding?step=jobber')).toBe(
+      '/onboarding?step=jobber',
+    );
     expect(() => normaliseReturnTo('//evil.example')).toThrow(
       'returnTo must be an app-relative path',
     );
@@ -116,15 +96,26 @@ describe('ConnectionsService OAuth flows', () => {
 
   it('stores the return path with Jobber PKCE state', async () => {
     stubProviderEnv();
-    const fake = fakeDb();
-    const service = new ConnectionsService(fake.db);
-    const result = await service.createAuthorization(ORG_ID, '/onboarding?step=jobber');
+    const fake = fakeConvex();
+    const service = new ConnectionsService(fake.convex);
+    const result = await service.createAuthorization(
+      ORG_ID,
+      '/onboarding?step=jobber',
+    );
     expect(result.url).toContain('https://api.getjobber.com/api/oauth/authorize');
     const url = new URL(result.url);
     expect(url.searchParams.get('state')).toBe(result.state);
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
-    const stored = fake.states.get(result.state);
-    expect(stored).toMatchObject({
+    expect(fake.mutation).toHaveBeenCalledWith(
+      'connections:createState',
+      expect.objectContaining({
+        state: result.state,
+        orgId: ORG_ID,
+        provider: 'jobber',
+        returnTo: '/onboarding?step=jobber',
+      }),
+    );
+    expect(fake.states.get(result.state)).toMatchObject({
       orgId: ORG_ID,
       provider: 'jobber',
       returnTo: '/onboarding?step=jobber',
@@ -132,23 +123,26 @@ describe('ConnectionsService OAuth flows', () => {
     await expect(service.returnToForState(result.state)).resolves.toBe(
       '/onboarding?step=jobber',
     );
-    await expect(service.returnToForState('bad-state')).resolves.toBe('/app/connections');
+    await expect(service.returnToForState('bad-state')).resolves.toBe(
+      '/app/connections',
+    );
   });
 
   it('refuses to start Jobber OAuth when credentials are missing', async () => {
     vi.stubEnv('JOBBER_CLIENT_ID', '');
     vi.stubEnv('JOBBER_CLIENT_SECRET', '');
-    const fake = fakeDb();
-    const service = new ConnectionsService(fake.db);
+    const fake = fakeConvex();
+    const service = new ConnectionsService(fake.convex);
     await expect(service.createAuthorization(ORG_ID)).rejects.toThrow(
       'Jobber is not configured on this server',
     );
+    expect(fake.mutation).not.toHaveBeenCalled();
   });
 
   it('builds the QuickBooks authorize URL and stores state', async () => {
     stubProviderEnv();
-    const fake = fakeDb();
-    const service = new ConnectionsService(fake.db);
+    const fake = fakeConvex();
+    const service = new ConnectionsService(fake.convex);
     const result = await service.createQuickBooksAuthorization(
       ORG_ID,
       '/onboarding?step=quickbooks',
@@ -158,16 +152,22 @@ describe('ConnectionsService OAuth flows', () => {
     expect(url.pathname).toBe('/connect/oauth2');
     expect(url.searchParams.get('client_id')).toBe('qbo-client');
     expect(url.searchParams.get('response_type')).toBe('code');
-    expect(url.searchParams.get('scope')).toBe('com.intuit.quickbooks.accounting');
+    expect(url.searchParams.get('scope')).toBe(
+      'com.intuit.quickbooks.accounting',
+    );
     expect(url.searchParams.get('redirect_uri')).toBe(
       'http://localhost:3001/api/oauth/quickbooks/callback',
     );
     expect(url.searchParams.get('state')).toBe(result.state);
-    expect(fake.states.get(result.state)).toMatchObject({
-      orgId: ORG_ID,
-      provider: 'quickbooks',
-      returnTo: '/onboarding?step=quickbooks',
-    });
+    expect(fake.mutation).toHaveBeenCalledWith(
+      'connections:createState',
+      expect.objectContaining({
+        state: result.state,
+        orgId: ORG_ID,
+        provider: 'quickbooks',
+        returnTo: '/onboarding?step=quickbooks',
+      }),
+    );
   });
 
   it('refuses to start QuickBooks OAuth when credentials are missing', async () => {
@@ -175,17 +175,18 @@ describe('ConnectionsService OAuth flows', () => {
     vi.stubEnv('QBO_CLIENT_SECRET', '');
     vi.stubEnv('QUICKBOOKS_CLIENT_ID', '');
     vi.stubEnv('QUICKBOOKS_CLIENT_SECRET', '');
-    const fake = fakeDb();
-    const service = new ConnectionsService(fake.db);
+    const fake = fakeConvex();
+    const service = new ConnectionsService(fake.convex);
     await expect(service.createQuickBooksAuthorization(ORG_ID)).rejects.toThrow(
       'QuickBooks is not configured on this server',
     );
+    expect(fake.mutation).not.toHaveBeenCalled();
   });
 
   it('exchanges the QuickBooks code, stores the connection and completes onboarding', async () => {
     stubProviderEnv();
-    const fake = fakeDb();
-    const service = new ConnectionsService(fake.db);
+    const fake = fakeConvex();
+    const service = new ConnectionsService(fake.convex);
     const { state } = await service.createQuickBooksAuthorization(
       ORG_ID,
       '/onboarding?step=quickbooks',
@@ -215,14 +216,19 @@ describe('ConnectionsService OAuth flows', () => {
     });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fake.states.has(state)).toBe(false);
-    expect(
-      fake.executed.some((sql) => sql.includes('insert into connection')),
-    ).toBe(true);
-    expect(
-      fake.executed.some(
-        (sql) => sql.includes('org_onboarding') && sql.includes('quickbooks_status'),
-      ),
-    ).toBe(true);
+    expect(fake.mutation).toHaveBeenCalledWith(
+      'connections:upsertConnection',
+      expect.objectContaining({
+        orgId: ORG_ID,
+        provider: 'quickbooks',
+        externalAccountId: '123456789',
+        onboardingStep: 'quickbooks',
+      }),
+    );
+    expect(fake.mutation).toHaveBeenCalledWith(
+      'connections:storeCredential',
+      expect.objectContaining({ orgId: ORG_ID, connectionId: 'conn-1' }),
+    );
 
     await expect(
       service.completeQuickBooksAuthorization('code', state, '123'),
@@ -234,9 +240,12 @@ describe('ConnectionsService OAuth flows', () => {
 
   it('completes Jobber authorization and returns the stored path', async () => {
     stubProviderEnv();
-    const fake = fakeDb();
-    const service = new ConnectionsService(fake.db);
-    const { state } = await service.createAuthorization(ORG_ID, '/app/connections');
+    const fake = fakeConvex();
+    const service = new ConnectionsService(fake.convex);
+    const { state } = await service.createAuthorization(
+      ORG_ID,
+      '/app/connections',
+    );
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({
@@ -251,19 +260,28 @@ describe('ConnectionsService OAuth flows', () => {
           }),
       })),
     );
-    const result = await service.completeAuthorization('code', state, async () => ({
-      id: 'acct-1',
-      name: 'Acme',
-    }));
+    const result = await service.completeAuthorization(
+      'code',
+      state,
+      async () => ({ id: 'acct-1', name: 'Acme' }),
+    );
     expect(result).toEqual({
       orgId: ORG_ID,
       connectionId: 'conn-1',
       returnTo: '/app/connections',
     });
-    expect(
-      fake.executed.some(
-        (sql) => sql.includes('org_onboarding') && sql.includes('jobber_status'),
-      ),
-    ).toBe(true);
+    expect(fake.mutation).toHaveBeenCalledWith(
+      'connections:upsertConnection',
+      expect.objectContaining({
+        orgId: ORG_ID,
+        provider: 'jobber',
+        externalAccountId: 'acct-1',
+        onboardingStep: 'jobber',
+      }),
+    );
+    expect(fake.mutation).toHaveBeenCalledWith(
+      'connections:storeCredential',
+      expect.objectContaining({ orgId: ORG_ID, connectionId: 'conn-1' }),
+    );
   });
 });

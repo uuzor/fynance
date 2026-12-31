@@ -29,7 +29,10 @@ function truncate(text: string): string {
  * "Got $480.00 Home Depot. Johnson install? Reply Y or 2 for Maple St."
  * The first candidate is the implied yes, so numbering starts at 2.
  */
-export function composeQuestion(cost: CostSummary, candidates: CandidateLine[]): string {
+export function composeQuestion(
+  cost: CostSummary,
+  candidates: CandidateLine[],
+): string {
   const vendor = cost.vendor ? ` ${cost.vendor}` : '';
   const head = `Got ${formatMoney(cost.amountCents, cost.currency)}${vendor}.`;
 
@@ -38,13 +41,17 @@ export function composeQuestion(cost: CostSummary, candidates: CandidateLine[]):
   }
 
   const [first, ...others] = candidates.slice(0, 3);
-  const alternatives = others.map((candidate, index) => `${index + 2} for ${candidate.title}`);
+  const alternatives = others.map(
+    (candidate, index) => `${index + 2} for ${candidate.title}`,
+  );
 
   if (alternatives.length === 0) {
     return truncate(`${head} ${first.title}? Reply Y or N.`);
   }
 
-  return truncate(`${head} ${first.title}? Reply Y or ${alternatives.join(' or ')}. N for none.`);
+  return truncate(
+    `${head} ${first.title}? Reply Y or ${alternatives.join(' or ')}. N for none.`,
+  );
 }
 
 export function composeNeedAmount(): string {
@@ -56,7 +63,9 @@ export function composeUnknownSender(): string {
 }
 
 export function composeConfirmed(cost: CostSummary, jobTitle: string): string {
-  return truncate(`Logged ${formatMoney(cost.amountCents, cost.currency)} to ${jobTitle}.`);
+  return truncate(
+    `Logged ${formatMoney(cost.amountCents, cost.currency)} to ${jobTitle}.`,
+  );
 }
 
 export function composeRejected(): string {
@@ -64,5 +73,5 @@ export function composeRejected(): string {
 }
 
 export function composeVoiceUnsupported(): string {
-  return 'I cannot listen to voice notes yet. Send the total as text, for example "480 home depot".';
+  return 'Voice note saved for the office. I cannot read it yet, so send the total as text, for example "480 home depot".';
 }

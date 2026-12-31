@@ -3,7 +3,7 @@ import { SettingsView } from '@/components/settings/settings-view'
 
 export const metadata: Metadata = {
   title: 'Settings · JobOS',
-  description: 'Choose how duplicates, matching, alerts, close and channels behave for this org.',
+  description: 'Choose how JobOS batches QuickBooks costs, follows up on receipts and handles change orders.',
 }
 
 export default function Page() {

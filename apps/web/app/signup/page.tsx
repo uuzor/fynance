@@ -1,11 +1,11 @@
 import type { Metadata } from 'next'
-import { SignupView } from '@/components/auth/signup-view'
+import { SignupScreen } from '@/components/auth/signup-screen'
 
 export const metadata: Metadata = {
-  title: 'Create your workspace · JobOS',
-  description: 'Create a JobOS workspace for your contracting company.',
+  title: 'Create your office · JobOS',
+  description: 'Create a JobOS account and set up your office in about ten minutes.',
 }
 
 export default function SignupPage() {
-  return <SignupView />
+  return <SignupScreen />
 }

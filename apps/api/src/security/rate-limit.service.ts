@@ -19,6 +19,10 @@ export class RateLimitService {
     return this.limiter.check(`login:${key}`, this.config.loginMax, this.config.loginWindowMs);
   }
 
+  lead(key: string): RateLimitDecision {
+    return this.limiter.check(`lead:${key}`, this.config.leadMax, this.config.leadWindowMs);
+  }
+
   reset(): void {
     this.limiter.reset();
   }

@@ -4,33 +4,36 @@
 
 @custom-variant dark (&:is(.dark *));
 
-:root {
-  color-scheme: dark;
+/* White ink: the default surface. A white page, ink text, and surfaces that are
+   a very light gray with the faintest pinch of indigo. */
+:root,
+.light,
+.paper-sheet {
+  color-scheme: light;
 
-  /* Default control-room palette */
-  --void: #0b0c0e;
-  --graphite: #131416;
-  --charcoal: #1f1f21;
-  --smoke: #3c3d3e;
-  --steel: #9c9da8;
-  --fog: #bcbdc6;
-  --ash: #d0d1d8;
-  --chalk: #e5e5e9;
-  --snow: #ffffff;
-  --bone: #f2f2f2;
-  --ink: #333333;
-  --signal: #3b82f6;
-  --arc: #60a5fa;
-  --ring-blue: #93c5fd;
-  --signal-deep: #1d4ed8;
-  --mint: #4ade80;
-  --fern: #22c55e;
-  --coral: #f87171;
-  --ember: #ea580c;
+  --void: #ffffff;
+  --graphite: #f6f7fb;
+  --charcoal: #eef0f7;
+  --smoke: #c4c8d6;
+  --steel: #6a6f82;
+  --fog: #545a6b;
+  --ash: #383d4c;
+  --chalk: #232735;
+  --snow: #0e1016;
+  --bone: #12141c;
+  --ink: #ffffff;
+  --signal: #2563eb;
+  --arc: #1d4ed8;
+  --ring-blue: #2563eb;
+  --signal-deep: #1e40af;
+  --mint: #15803d;
+  --fern: #16a34a;
+  --coral: #dc2626;
+  --ember: #c2410c;
 
-  /* Light surfaces (landing statement band) */
-  --paper: #ffffff;
-  --ink-soft: #5a5b63;
+  /* Inverted ink band (landing statement) */
+  --paper: #101216;
+  --ink-soft: #b7bcc5;
 
   /* Motion scale: one set of durations for the whole app */
   --duration-instant: 50ms;
@@ -43,49 +46,49 @@
   --scale-small: 0.98;
 
   /* JobOS material rules */
-  --known: rgba(255, 255, 255, 0.86);
-  --unknown-fill: rgba(255, 255, 255, 0.05);
-  --unknown-ink: rgba(255, 255, 255, 0.34);
+  --known: rgba(14, 16, 22, 0.82);
+  --unknown-fill: rgba(24, 30, 64, 0.055);
+  --unknown-ink: rgba(24, 30, 64, 0.3);
 
-  /* Hairlines & soft fills */
-  --line: rgba(255, 255, 255, 0.075);
-  --line-strong: rgba(255, 255, 255, 0.14);
-  --line-bold: rgba(255, 255, 255, 0.3);
-  --soft: rgba(255, 255, 255, 0.05);
-  --soft-2: rgba(255, 255, 255, 0.03);
-  --soft-3: rgba(255, 255, 255, 0.08);
-  --soft-4: rgba(255, 255, 255, 0.14);
+  /* Hairlines & soft fills, tinted the same faint indigo as the surfaces */
+  --line: rgba(22, 27, 58, 0.1);
+  --line-strong: rgba(22, 27, 58, 0.18);
+  --line-bold: rgba(22, 27, 58, 0.3);
+  --soft: rgba(24, 30, 64, 0.05);
+  --soft-2: rgba(24, 30, 64, 0.03);
+  --soft-3: rgba(24, 30, 64, 0.08);
+  --soft-4: rgba(24, 30, 64, 0.13);
 
   /* Elevation, rings and chart neutrals — themed, never hardcoded per component */
-  --inset: rgba(255, 255, 255, 0.05);
-  --inset-strong: rgba(255, 255, 255, 0.08);
-  --raise-shadow: 0 16px 36px rgba(0, 0, 0, 0.32);
+  --inset: rgba(255, 255, 255, 0.8);
+  --inset-strong: rgba(255, 255, 255, 0.95);
+  --raise-shadow: 0 14px 34px rgba(15, 17, 30, 0.12);
   --pill-shadow:
-    0 1px 4px rgba(0, 0, 0, 0.28),
-    0 0 1px rgba(0, 0, 0, 0.3);
-  --bone-hover: #ffffff;
-  --bar-neutral: rgba(255, 255, 255, 0.62);
-  --mint-ring: rgba(74, 222, 128, 0.45);
-  --arc-ring: rgba(96, 165, 250, 0.45);
-  --signal-ring: rgba(147, 197, 253, 0.55);
-  --signal-wash: rgba(59, 130, 246, 0.07);
-  --coral-ring: rgba(248, 113, 113, 0.45);
-  --scrollbar: rgba(255, 255, 255, 0.14);
-  --device-shadow: 0 40px 120px rgba(0, 0, 0, 0.45);
-  --select: rgba(59, 130, 246, 0.35);
+    0 1px 3px rgba(15, 17, 30, 0.2),
+    0 0 0 0.5px rgba(15, 17, 30, 0.08);
+  --bone-hover: #262a3a;
+  --bar-neutral: rgba(15, 17, 30, 0.34);
+  --mint-ring: rgba(22, 163, 74, 0.4);
+  --arc-ring: rgba(37, 99, 235, 0.4);
+  --signal-ring: rgba(37, 99, 235, 0.5);
+  --signal-wash: rgba(37, 99, 235, 0.07);
+  --coral-ring: rgba(220, 38, 38, 0.4);
+  --scrollbar: rgba(22, 27, 58, 0.22);
+  --device-shadow: 0 30px 90px rgba(15, 17, 30, 0.16);
+  --select: rgba(37, 99, 235, 0.2);
 
   /* Text and fills that sit on a saturated brand field in both themes */
   --on-accent: #ffffff;
   /* Hairlines and accents that sit on the (inverted) ink band */
-  --ink-line: rgba(11, 12, 14, 0.08);
-  --signal-on-ink: #1d4ed8;
+  --ink-line: rgba(255, 255, 255, 0.14);
+  --signal-on-ink: #93c5fd;
 
   /* shadcn token bridge */
   --background: var(--void);
   --foreground: var(--snow);
   --card: var(--graphite);
   --card-foreground: var(--snow);
-  --popover: var(--charcoal);
+  --popover: var(--graphite);
   --popover-foreground: var(--snow);
   --primary: var(--bone);
   --primary-foreground: var(--ink);
@@ -111,69 +114,67 @@
   --tracking-display: -1.3px;
 }
 
-/* Daylight theme: the same control room with paper under the glass.
-   Every token the components read flips here, so no page keeps a dark value. */
-.light {
-  color-scheme: light;
+/* Night control room: the optional dark theme. Same components, every token
+   flipped back to the original dark palette. */
+.dark {
+  color-scheme: dark;
 
-  --void: #eceef1;
-  --graphite: #ffffff;
-  --charcoal: #e6e9ed;
-  --smoke: #b6bcc6;
-  --steel: #69707c;
-  --fog: #545b66;
-  --ash: #373c45;
-  --chalk: #23272e;
-  --snow: #0f1115;
-  --bone: #15181d;
-  --ink: #f8f9fa;
-  --bone-hover: #2b3038;
+  --void: #0b0c0e;
+  --graphite: #131416;
+  --charcoal: #1f1f21;
+  --smoke: #3c3d3e;
+  --steel: #9c9da8;
+  --fog: #bcbdc6;
+  --ash: #d0d1d8;
+  --chalk: #e5e5e9;
+  --snow: #ffffff;
+  --bone: #f2f2f2;
+  --ink: #333333;
+  --signal: #3b82f6;
+  --arc: #60a5fa;
+  --ring-blue: #93c5fd;
+  --signal-deep: #1d4ed8;
+  --mint: #4ade80;
+  --fern: #22c55e;
+  --coral: #f87171;
+  --ember: #ea580c;
 
-  --signal: #2563eb;
-  --arc: #1d4ed8;
-  --ring-blue: #2563eb;
-  --signal-deep: #1e40af;
-  --mint: #15803d;
-  --fern: #16a34a;
-  --coral: #dc2626;
-  --ember: #c2410c;
+  --paper: #ffffff;
+  --ink-soft: #5a5b63;
 
-  /* The statement band inverts so the landing page keeps its light/dark rhythm */
-  --paper: #101216;
-  --ink-soft: #b7bcc5;
+  --known: rgba(255, 255, 255, 0.86);
+  --unknown-fill: rgba(255, 255, 255, 0.05);
+  --unknown-ink: rgba(255, 255, 255, 0.34);
 
-  --known: rgba(15, 17, 22, 0.82);
-  --unknown-fill: rgba(15, 17, 22, 0.06);
-  --unknown-ink: rgba(15, 17, 22, 0.32);
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --line-bold: rgba(255, 255, 255, 0.3);
+  --soft: rgba(255, 255, 255, 0.05);
+  --soft-2: rgba(255, 255, 255, 0.03);
+  --soft-3: rgba(255, 255, 255, 0.08);
+  --soft-4: rgba(255, 255, 255, 0.14);
 
-  --line: rgba(15, 17, 22, 0.1);
-  --line-strong: rgba(15, 17, 22, 0.2);
-  --line-bold: rgba(15, 17, 22, 0.32);
-  --soft: rgba(15, 17, 22, 0.05);
-  --soft-2: rgba(15, 17, 22, 0.028);
-  --soft-3: rgba(15, 17, 22, 0.08);
-  --soft-4: rgba(15, 17, 22, 0.13);
-
-  --inset: rgba(255, 255, 255, 0.7);
-  --inset-strong: rgba(255, 255, 255, 0.9);
-  --raise-shadow: 0 14px 34px rgba(15, 17, 22, 0.14);
+  --inset: rgba(255, 255, 255, 0.05);
+  --inset-strong: rgba(255, 255, 255, 0.08);
+  --raise-shadow: 0 16px 36px rgba(0, 0, 0, 0.32);
   --pill-shadow:
-    0 1px 3px rgba(15, 17, 22, 0.2),
-    0 0 0 0.5px rgba(15, 17, 22, 0.08);
-  --bar-neutral: rgba(15, 17, 22, 0.34);
-  --mint-ring: rgba(22, 163, 74, 0.4);
-  --arc-ring: rgba(37, 99, 235, 0.4);
-  --signal-ring: rgba(37, 99, 235, 0.5);
-  --signal-wash: rgba(37, 99, 235, 0.07);
-  --coral-ring: rgba(220, 38, 38, 0.4);
-  --scrollbar: rgba(15, 17, 22, 0.22);
-  --device-shadow: 0 30px 90px rgba(15, 17, 22, 0.18);
-  --select: rgba(37, 99, 235, 0.2);
+    0 1px 4px rgba(0, 0, 0, 0.28),
+    0 0 1px rgba(0, 0, 0, 0.3);
+  --bone-hover: #ffffff;
+  --bar-neutral: rgba(255, 255, 255, 0.62);
+  --mint-ring: rgba(74, 222, 128, 0.45);
+  --arc-ring: rgba(96, 165, 250, 0.45);
+  --signal-ring: rgba(147, 197, 253, 0.55);
+  --signal-wash: rgba(59, 130, 246, 0.07);
+  --coral-ring: rgba(248, 113, 113, 0.45);
+  --scrollbar: rgba(255, 255, 255, 0.14);
+  --device-shadow: 0 40px 120px rgba(0, 0, 0, 0.45);
+  --select: rgba(59, 130, 246, 0.35);
 
-  --popover: var(--graphite);
+  --ink-line: rgba(11, 12, 14, 0.08);
+  --signal-on-ink: #1d4ed8;
 
-  --ink-line: rgba(255, 255, 255, 0.14);
-  --signal-on-ink: #93c5fd;
+  --popover: var(--charcoal);
 }
 
 @theme inline {

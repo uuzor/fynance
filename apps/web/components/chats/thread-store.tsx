@@ -1,99 +1,141 @@
-'use client'
+"use client";
 
-import { createContext, useCallback, useContext, useMemo, useState } from 'react'
-import { TODAY, type Thread, type ThreadMessage } from '@/lib/data'
-import { ApiError, sendThreadMessage } from '@/lib/api'
-import { useReadData } from '@/lib/read-data'
-import { useQueue } from '../queue-store'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { ApiError, listThreads, sendThreadMessage } from "@/lib/api";
+import { toThread } from "@/lib/adapters/threads";
+import type { Thread } from "@/lib/data";
+import { useQueue } from "../queue-store";
 
 interface ThreadsValue {
-  threads: Thread[]
-  send: (threadId: string, text: string, template?: string) => boolean
+  threads: Thread[];
+  loading: boolean;
+  error: string | null;
+  sendingId: string | null;
+  refresh: () => Promise<void>;
+  send: (threadId: string, text: string, template?: string) => Promise<boolean>;
 }
 
-const ThreadsContext = createContext<ThreadsValue | null>(null)
+const ThreadsContext = createContext<ThreadsValue | null>(null);
+
+function errorMessage(cause: unknown): string {
+  return cause instanceof ApiError
+    ? cause.message
+    : cause instanceof Error
+      ? cause.message
+      : "Could not reach the chat service";
+}
+
+function channelLabel(channel: "sms" | "whatsapp"): string {
+  return channel === "whatsapp" ? "WhatsApp" : "SMS";
+}
 
 export function ThreadsProvider({ children }: { children: React.ReactNode }) {
-  const { pushToast } = useQueue()
-  const { threads: readThreads, refresh, source } = useReadData()
-  const [local, setLocal] = useState<Record<string, ThreadMessage[]>>({})
+  const { pushToast } = useQueue();
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [sendingId, setSendingId] = useState<string | null>(null);
+  const mounted = useRef(true);
 
-  const threads = useMemo<Thread[]>(
-    () =>
-      readThreads.map((thread) => {
-        const extra = local[thread.id]
-        if (!extra || extra.length === 0) return thread
-        const last = extra[extra.length - 1]
-        return {
-          ...thread,
-          status: thread.status === 'needs_reply' ? 'waiting' : thread.status,
-          timeLabel: last.timeLabel,
-          preview: last.text ?? thread.preview,
-          messages: [...thread.messages, ...extra],
-        }
-      }),
-    [local, readThreads],
-  )
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const rows = await listThreads();
+      if (!mounted.current) return;
+      setThreads(
+        [...rows]
+          .sort((a, b) => b.lastAt.localeCompare(a.lastAt))
+          .map(toThread),
+      );
+      setError(null);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setError(errorMessage(cause));
+    }
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      await refresh();
+      if (mounted.current) setLoading(false);
+    })();
+  }, [refresh]);
+
+  useEffect(() => {
+    const onFocus = () => void refresh();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 15_000);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refresh]);
 
   const send = useCallback(
-    (threadId: string, raw: string, template?: string) => {
-      const text = raw.trim()
-      if (!text) return false
-      const target = threads.find((t) => t.id === threadId)
-      if (!target) return false
+    async (
+      threadId: string,
+      raw: string,
+      template?: string,
+    ): Promise<boolean> => {
+      const text = raw.trim();
+      const target = threads.find((thread) => thread.id === threadId);
+      if (!text || !target || sendingId) return false;
 
-      const message: ThreadMessage = {
-        id: `local-${Date.now()}`,
-        from: 'office',
-        timeLabel: TODAY.nowLabel,
-        text,
-        template,
+      setSendingId(threadId);
+      try {
+        const result = await sendThreadMessage(threadId, { text, template });
+        await refresh();
+        const first = target.name.split(" ")[0] || target.name;
+        const via = channelLabel(result.channel);
+        if (result.delivery === "failed") {
+          pushToast(`Logged to ${first} via ${via}, but delivery failed.`);
+        } else if (result.fallbackReason === "whatsapp_window_closed") {
+          pushToast(
+            `Sent to ${first} by SMS · WhatsApp's 24-hour window closed until they reply there.`,
+          );
+        } else if (result.delivery === "logged") {
+          pushToast(`Logged to ${first} via ${via} · provider not configured.`);
+        } else {
+          pushToast(`Sent to ${first} via ${via}.`);
+        }
+        return true;
+      } catch (cause) {
+        pushToast(errorMessage(cause));
+        return false;
+      } finally {
+        if (mounted.current) setSendingId(null);
       }
-
-      setLocal((previous) => ({
-        ...previous,
-        [threadId]: [...(previous[threadId] ?? []), message],
-      }))
-      const name = target.name.split(' ')[0]
-      const channelLabel = target.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'
-
-      if (source === 'api' && target.workerId) {
-        void sendThreadMessage(threadId, text, template)
-          .then(async (sent) => {
-            await refresh()
-            setLocal((previous) => ({
-              ...previous,
-              [threadId]: (previous[threadId] ?? []).filter((entry) => entry.id !== message.id),
-            }))
-            if (sent.delivery === 'sent') {
-              pushToast(`Sent to ${name} via ${channelLabel} · logged on the thread`)
-            } else if (sent.delivery === 'logged') {
-              pushToast(`Logged for ${name} via ${channelLabel} — the channel is not configured`)
-            } else {
-              pushToast(`Saved but delivery failed${sent.error ? `: ${sent.error}` : ''}`)
-            }
-          })
-          .catch((cause: unknown) => {
-            setLocal((previous) => ({
-              ...previous,
-              [threadId]: (previous[threadId] ?? []).filter((entry) => entry.id !== message.id),
-            }))
-            pushToast(cause instanceof ApiError ? cause.message : 'Could not send that message')
-          })
-      } else {
-        pushToast(`Sent to ${name} via ${channelLabel} · logged on the thread`)
-      }
-      return true
     },
-    [pushToast, refresh, source, threads],
-  )
+    [pushToast, refresh, sendingId, threads],
+  );
 
-  const value = useMemo(() => ({ threads, send }), [threads, send])
-  return <ThreadsContext.Provider value={value}>{children}</ThreadsContext.Provider>
+  const value = useMemo(
+    () => ({ threads, loading, error, sendingId, refresh, send }),
+    [error, loading, refresh, send, sendingId, threads],
+  );
+  return (
+    <ThreadsContext.Provider value={value}>{children}</ThreadsContext.Provider>
+  );
 }
 
 export function useThreads() {
-  const ctx = useContext(ThreadsContext)
-  if (!ctx) throw new Error('useThreads must be used inside ThreadsProvider')
-  return ctx
+  const ctx = useContext(ThreadsContext);
+  if (!ctx) throw new Error("useThreads must be used inside ThreadsProvider");
+  return ctx;
 }

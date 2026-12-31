@@ -1,6 +1,35 @@
 # Fynance
 
-Monorepo with a NestJS API and a Next.js frontend using shadcn/ui.
+Fynance is the financial control layer for installation-heavy contractors. It connects the field-service software a crew already uses (Jobber first) to accounting (QuickBooks Online), captures the costs that never make it into either system, and gives the office one queue for the exceptions.
+
+It does not replace Jobber or QuickBooks. It answers the question both leave open: **what did this job actually cost, and what is still missing?**
+
+## What it does
+
+- Pulls jobs, expenses and time from Jobber, normalises them into a provider-agnostic model, and keeps re-syncs idempotent.
+- Lets a technician send a receipt photo over SMS or WhatsApp, then proposes the job that receipt belongs to.
+- Matches field purchases and labour to jobs, with a review queue for duplicates, ambiguous matches, splits and missing receipts.
+- Compares estimate against actual cost, flags margin deterioration and unbilled extra work, and tracks change orders.
+- Reconciles QuickBooks records and writes approved costs back when live mode is enabled.
+- Closes the day or month, records the close period, and keeps an auditable trail of every decision.
+- Supports multi-org workspaces, owner/office/bookkeeper roles, team invites, worker onboarding and lead administration.
+
+## Current build
+
+This is a pre-validation prototype. The office web app and API are live against seeded and connected data; provider credentials and a few production services are still gated behind environment variables. See `gap.md` for the current gap register and `docs/deployment.md` for the production path.
+
+```mermaid
+flowchart LR
+  B[Browser] --> W[Next.js web app]
+  W -->|/api proxy| A[NestJS API]
+  A --> C[(Convex)]
+  A --> P[(PostgreSQL)]
+  A --> J[Jobber]
+  A --> Q[QuickBooks Online]
+  A --> T[Twilio / WhatsApp]
+```
+
+## Repository layout
 
 ```
 apps/
@@ -17,6 +46,7 @@ Dependencies are managed with npm workspaces from the repository root.
 | `idea.md` | Product spec: job cost capture and reconciliation |
 | `docs/integrations.md` | Provider API research: Jobber, QuickBooks Online, Housecall Pro, ServiceTitan |
 | `docs/architecture.md` | Database and backend model, flows, decisions |
+| `docs/deployment.md` | Vercel + Render + Convex production setup |
 | `task.md` | Frontend integration plan and phase status |
 | `db/schema.sql` | Canonical PostgreSQL schema |
 | `db/tests/` | Schema invariants and tenant isolation checks |
@@ -64,7 +94,7 @@ cp apps/api/.env.example apps/api/.env
 ```
 
 - `apps/api`: `PORT` (default `3001`), `CORS_ORIGIN` (comma-separated origins, default `http://localhost:3000`), `DATABASE_URL`, and the `TWILIO_*` / `WHATSAPP_*` settings for receipt capture. See `apps/api/.env.example`.
-- `apps/web`: `NEXT_PUBLIC_API_URL` (default `http://localhost:3001`) and `NEXT_PUBLIC_DATA_SOURCE=mock|api`. API mode uses the HttpOnly session cookie from `/login`, `/signup` and onboarding; `NEXT_PUBLIC_ORG_ID` is no longer sent by the browser.
+- `apps/web`: `API_PROXY_TARGET` is the server-side `/api` rewrite target (default `http://localhost:3001`). `NEXT_PUBLIC_API_URL` is optional and only needed when the browser calls a separate API origin directly. Sessions use the HttpOnly `fynance_session` cookie; `NEXT_PUBLIC_ORG_ID` is no longer sent by the browser.
 
 The API serves every route under the `/api` prefix and enables CORS for `CORS_ORIGIN`
 with credentials so the browser session cookie is sent.
