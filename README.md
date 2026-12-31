@@ -1,6 +1,35 @@
 # Fynance
 
-Monorepo with a NestJS API and a Next.js frontend using shadcn/ui.
+Fynance is the financial control layer for installation-heavy contractors. It connects the field-service software a crew already uses (Jobber first) to accounting (QuickBooks Online), captures the costs that never make it into either system, and gives the office one queue for the exceptions.
+
+It does not replace Jobber or QuickBooks. It answers the question both leave open: **what did this job actually cost, and what is still missing?**
+
+## What it does
+
+- Pulls jobs, expenses and time from Jobber, normalises them into a provider-agnostic model, and keeps re-syncs idempotent.
+- Lets a technician send a receipt photo over SMS or WhatsApp, then proposes the job that receipt belongs to.
+- Matches field purchases and labour to jobs, with a review queue for duplicates, ambiguous matches, splits and missing receipts.
+- Compares estimate against actual cost, flags margin deterioration and unbilled extra work, and tracks change orders.
+- Reconciles QuickBooks records and writes approved costs back when live mode is enabled.
+- Closes the day or month, records the close period, and keeps an auditable trail of every decision.
+- Supports multi-org workspaces, owner/office/bookkeeper roles, team invites, worker onboarding and lead administration.
+
+## Current build
+
+This is a pre-validation prototype. The office web app and API are live against seeded and connected data; provider credentials and a few production services are still gated behind environment variables. See `gap.md` for the current gap register and `docs/deployment.md` for the production path.
+
+```mermaid
+flowchart LR
+  B[Browser] --> W[Next.js web app]
+  W -->|/api proxy| A[NestJS API]
+  A --> C[(Convex)]
+  A --> P[(PostgreSQL)]
+  A --> J[Jobber]
+  A --> Q[QuickBooks Online]
+  A --> T[Twilio / WhatsApp]
+```
+
+## Repository layout
 
 ```
 apps/
