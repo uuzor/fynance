@@ -1,114 +1,116 @@
 # Deployment
 
-Recommended first production shape:
+Fynance runs on **Unkey Compute**, with Convex for the launch data plane.
 
-- **Web:** Vercel, serving `apps/web`.
-- **API:** Render Docker web service, from `apps/api/Dockerfile` and `render.yaml`.
-- **Database:** Render PostgreSQL for the remaining Postgres-backed webhook, sync and write-back paths.
-- **Convex:** Convex Cloud production deployment.
-- **Same-origin API:** Vercel rewrites `/api/*` to the Render API. The browser never calls the API host directly, so the HttpOnly session cookie stays same-origin.
+| Piece | Current URL / status |
+| --- | --- |
+| Web | https://fynance-fynance-vintage.unkey.app |
+| API | https://fynance-api-vintage.unkey.app |
+| Convex | Development deployment; production deployment still required |
+| Postgres | Not connected yet; needed for QuickBooks reconciliation and write-back |
 
-Do not expose the Convex URL to the browser. The Nest API is the only Convex client; Convex functions still accept `orgId` from the trusted API process.
+The Unkey project is `fynance`. It contains two apps:
 
-## 1. Create the Convex production deployment
+- `fynance` is the Next.js web app, built from `apps/web`.
+- `api` is the NestJS API, built from `apps/api/Dockerfile` with the repository root as the build context.
 
-Create a production deployment in the Convex dashboard, then deploy the functions with its production deploy key:
+## How it is wired
+
+- The web app proxies `/api/*` to `API_PROXY_TARGET` through `apps/web/next.config.mjs`.
+- `API_PROXY_TARGET` is `https://fynance-api-vintage.unkey.app`, so the browser stays on the web origin and the HttpOnly session cookie remains same-origin.
+- `NEXT_PUBLIC_API_URL` is deliberately unset in production.
+- The API reads `CONVEX_URL`, `TOKEN_ENCRYPTION_KEY`, `CORS_ORIGIN`, `WEB_APP_URL`, `APP_BASE_URL`, `COOKIE_SECURE=true` and `TRUST_PROXY=true` from Unkey environment variables.
+- The web start script binds to Unkey's injected port: `next start -H 0.0.0.0 -p ${PORT:-3000}`.
+
+## Redeploy
+
+From the Unkey dashboard, open the project, choose the app, and deploy the desired branch. From the API:
 
 ```bash
-CONVEX_DEPLOY_KEY='<production-deploy-key>' npx convex deploy
+export UNKEY_ROOT_KEY='<root-key>'
+
+curl -X POST https://api.unkey.com/v3/deployments.createDeployment \
+  -H "Authorization: Bearer $UNKEY_ROOT_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"project":"fynance","app":"api","environment":"production","git":{"branch":"main"}}'
+
+curl -X POST https://api.unkey.com/v3/deployments.createDeployment \
+  -H "Authorization: Bearer $UNKEY_ROOT_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"project":"fynance","app":"fynance","environment":"production","git":{"branch":"main"}}'
 ```
 
-Record the production URL (`https://<deployment>.convex.cloud`). It becomes `CONVEX_URL` on the API.
+Poll `deployments.getDeployment` until the status is `ready`. A failed build exposes the failure through `deployments.listBuildLogs`.
 
-The dev deployment used by `npx convex dev` is not a production target.
+## Convex
 
-## 2. Create Postgres and apply the schema
+The current API points at the development Convex deployment. Before treating this as production:
 
-Create the Render PostgreSQL database from the blueprint, or use any PostgreSQL 15+ database. Use the **external** connection string from your machine to apply the baseline schema:
+1. Create a production deployment in the Convex dashboard.
+2. Deploy the functions with its production deploy key: `CONVEX_DEPLOY_KEY='<production-key>' npx convex deploy`.
+3. Set the API's `CONVEX_URL` to the production URL and redeploy.
+
+Do not expose the Convex URL to the browser. The Nest API is the only Convex client.
+
+## Postgres
+
+Convex-backed flows work without Postgres. The remaining webhook, sync, reconciliation and write-back paths still use PostgreSQL, so `/api/quickbooks/reconciliation` currently returns `500` until a database is connected.
+
+Unkey can provide a PlanetScale Postgres database:
+
+1. A workspace admin connects PlanetScale under Unkey workspace settings.
+2. Create a Postgres database in the `fynance` project.
+3. Connect the `api` app's production environment to the database's `main` branch and map the read-write URL to `DATABASE_URL`.
+4. Apply the schema from a clone of this repository:
 
 ```bash
 DATABASE_URL='postgres://...' psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f db/schema.sql
 ```
 
-Do not run `db/roles.sql` on a managed database with its local `change-me` password. The API can connect as the database owner because the schema enables and forces row level security. Use a dedicated least-privilege role before handling real customer data.
+Do not run `db/roles.sql` against a managed database with its local `change-me` password. Use a dedicated least-privilege role before handling real customer data, and do not seed production unless demo tenants are intentional.
 
-Do not seed production unless you intentionally want demo tenants and credentials.
+If PlanetScale is not available, any PostgreSQL 15+ provider works. Set its connection string as `DATABASE_URL` on the API and redeploy.
 
-## 3. Deploy the API on Render
+## Provider callbacks
 
-The repository contains `render.yaml` with:
+Once the API host is final, register these URLs with the providers:
 
-- a `fynance-postgres` database;
-- a `fynance-api` Docker service built from `apps/api/Dockerfile`;
-- a health check at `/api/health`.
+```text
+JOBBER_REDIRECT_URI=https://fynance-api-vintage.unkey.app/api/oauth/jobber/callback
+QBO_REDIRECT_URI=https://fynance-api-vintage.unkey.app/api/oauth/quickbooks/callback
+TWILIO_PUBLIC_URL=https://fynance-api-vintage.unkey.app
+```
 
-Create a Render Blueprint from the repository. When prompted, set:
+Add the provider credentials and WhatsApp settings as Unkey environment variables. Keep `QBO_LIVE_ENABLED=false` until the QuickBooks sandbox flow has been verified.
 
-| Variable | Value |
-| --- | --- |
-| `CONVEX_URL` | Production Convex URL from step 1 |
-| `TOKEN_ENCRYPTION_KEY` | `openssl rand -base64 32` |
-| `CORS_ORIGIN` | The final web origin, e.g. `https://app.example.com` |
-| `APP_BASE_URL` | The API origin, e.g. `https://fynance-api.onrender.com` |
-| `WEB_APP_URL` | The web origin, e.g. `https://app.example.com` |
-
-Render generates `PLATFORM_ADMIN_TOKEN` and `METRICS_TOKEN`. Keep `COOKIE_SECURE=true` and `TRUST_PROXY=true`.
-
-After the first deploy, confirm:
+## Verify a deployment
 
 ```bash
-curl -fsS https://<api-host>/api/health
+curl -fsS https://fynance-api-vintage.unkey.app/api/health
+curl -fsS https://fynance-fynance-vintage.unkey.app/api/health
 ```
 
-The free Render service has no persistent disk. `ATTACHMENT_DIR` is therefore ephemeral: receipts survive until the next deploy or restart. Add a Render disk on a paid service, or move attachments to S3/R2, before using real customer receipts.
+Then sign in through the web app and confirm:
 
-### Provider callbacks
+1. The session survives a refresh.
+2. `/api/jobs`, `/api/onboarding` and `/api/alerts` return data.
+3. QuickBooks reconciliation works after `DATABASE_URL` is connected.
+4. `/api/metrics` works with `METRICS_TOKEN` if metrics are enabled.
 
-Set these once the public API host exists:
+## Alternative: Render + Vercel
 
-```text
-JOBBER_REDIRECT_URI=https://<api-host>/api/oauth/jobber/callback
-QBO_REDIRECT_URI=https://<api-host>/api/oauth/quickbooks/callback
-TWILIO_PUBLIC_URL=https://<api-host>
-```
+`render.yaml` and `apps/api/Dockerfile` remain a supported fallback:
 
-Register the same callback URLs with Jobber, Intuit and Twilio. Add the provider credentials and WhatsApp settings as Render secrets.
+- API on Render as a Docker service with a managed PostgreSQL database.
+- Web on Vercel with root directory `apps/web` and `API_PROXY_TARGET` set to the Render API URL.
 
-## 4. Deploy the web app on Vercel
-
-Import the repository as a Vercel project and use:
-
-| Setting | Value |
-| --- | --- |
-| Root Directory | `apps/web` |
-| Framework Preset | Next.js |
-| Install Command | `npm ci --prefix ../..` |
-| Build Command | `npm --prefix ../.. run build --workspace web` |
-
-Enable Vercel's option to include files outside the Root Directory for the monorepo build.
-
-Set one environment variable for Production and Preview:
-
-```text
-API_PROXY_TARGET=https://<api-host>
-```
-
-Leave `NEXT_PUBLIC_API_URL` unset. The browser then calls the web origin, and the Next rewrite in `apps/web/next.config.mjs` proxies `/api/*` to `API_PROXY_TARGET`. That keeps the session cookie same-origin and avoids third-party-cookie blocking.
-
-`NEXT_PUBLIC_API_URL` remains available for a direct cross-origin API setup, but then the API and web app must be same-site (for example `app.example.com` and `api.example.com`) and the API must allow the web origin in `CORS_ORIGIN`.
-
-## 5. Verify the deployed flow
-
-1. Open `/api/health` on the web origin; the rewrite should return the API health payload.
-2. Sign up a fresh account and confirm the session survives a refresh.
-3. Create a manual job, open a chat and send a message.
-4. Open `/admin/leads` with the Render-generated `PLATFORM_ADMIN_TOKEN`.
-5. Check `GET /api/metrics` with `METRICS_TOKEN` if metrics are enabled.
+Keep the same-origin proxy rule in either setup. The API must allow the web origin through `CORS_ORIGIN`, and `COOKIE_SECURE=true` requires HTTPS.
 
 ## Known production gaps
 
 - Stripe checkout and webhooks are not wired; plan limits are stored but not enforced.
-- Email delivery is logged in `notification_delivery`; no email provider sends invite, reset, verification or digest messages yet.
+- Email delivery is logged in `notification_delivery`; no provider sends invite, reset, verification or digest messages yet.
 - The full tenant export/delete worker is not implemented.
 - QuickBooks remains disabled until `QBO_LIVE_ENABLED=true` and sandbox/production credentials are verified.
 - The API is still single-process for rate limits and the outbox worker; use one API instance until a shared limiter and queue are added.
+- Attachments are ephemeral on Unkey until they move to object storage.

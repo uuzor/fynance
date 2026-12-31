@@ -46,7 +46,7 @@ Dependencies are managed with npm workspaces from the repository root.
 | `idea.md` | Product spec: job cost capture and reconciliation |
 | `docs/integrations.md` | Provider API research: Jobber, QuickBooks Online, Housecall Pro, ServiceTitan |
 | `docs/architecture.md` | Database and backend model, flows, decisions |
-| `docs/deployment.md` | Vercel + Render + Convex production setup |
+| `docs/deployment.md` | Unkey Compute + Convex production setup |
 | `task.md` | Frontend integration plan and phase status |
 | `db/schema.sql` | Canonical PostgreSQL schema |
 | `db/tests/` | Schema invariants and tenant isolation checks |

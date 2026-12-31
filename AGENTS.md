@@ -17,8 +17,9 @@ Monorepo notes for coding agents.
 
 ## Docs and database
 
-- `idea.md` is the product spec. `docs/integrations.md` holds provider API findings with `[Confirmed]` / `[Reported]` / `[Verify]` tags. `docs/architecture.md` holds the data and backend design. `docs/today.md` maps the Today tabs, their current mock sources, the live API inventory and the missing pieces. `docs/deployment.md` is the Vercel + Render + Convex production path.
-- `render.yaml` and `apps/api/Dockerfile` deploy the API. The web app proxies `/api/*` through `API_PROXY_TARGET`; leave `NEXT_PUBLIC_API_URL` unset in that setup so the session cookie stays same-origin.
+- `idea.md` is the product spec. `docs/integrations.md` holds provider API findings with `[Confirmed]` / `[Reported]` / `[Verify]` tags. `docs/architecture.md` holds the data and backend design. `docs/today.md` maps the Today tabs, their current mock sources, the live API inventory and the missing pieces. `docs/deployment.md` is the Unkey Compute + Convex production path.
+- Unkey project `fynance` has a `fynance` web app (root `apps/web`) and an `api` app (root `.`, Dockerfile `apps/api/Dockerfile`). The web app proxies `/api/*` through `API_PROXY_TARGET`; leave `NEXT_PUBLIC_API_URL` unset so the session cookie stays same-origin. `render.yaml` remains a fallback deployment.
+- Unkey injects `PORT`; the web start script must keep `next start -H 0.0.0.0 -p ${PORT:-3000}`. The API still needs `DATABASE_URL` for QuickBooks reconciliation and write-back.
 - `db/schema.sql` is the baseline schema (PostgreSQL 15+). `db/roles.sql` creates the non-owner application role that row level security expects.
 - `npm run db:up` starts Postgres 17 in Docker; `db:migrate`, `db:seed` and `db:test` wrap `db/schema.sql`, `db/seed.sql` and the test files. `db/seed.sql` rebuilds the G&M Outdoor demo org (`f1a2b3c4-0000-4000-8000-000000000001`) and is re-runnable.
 - `db/tests/invariants.sql` and `db/tests/rls.sql` run inside a transaction and roll back. Run them with `psql -v ON_ERROR_STOP=1 -d <db> -f <file>`.
