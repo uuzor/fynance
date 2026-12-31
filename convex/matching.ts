@@ -105,7 +105,7 @@ export interface ProposedJob {
   jobId: string;
   title: string;
   score: number;
-  signals: Record<string, number>;
+  signals: Record<string, unknown>;
 }
 
 async function upsertAlert(
@@ -295,14 +295,47 @@ async function detectDuplicateInner(
   };
 }
 
-async function proposeInner(
+interface ScoredJob {
+  job: any;
+  daysFromVisit: number | null;
+  lastVisitDate: string | null;
+  crewNearby: boolean;
+  materialBudget: number;
+  materialSpent: number;
+  score: number;
+  signals: Record<string, number>;
+}
+
+function jobLabel(job: any): string {
+  return (
+    job.display_name ??
+    job.title ??
+    (job.job_number ? `Job ${job.job_number}` : 'Untitled job')
+  );
+}
+
+function jobCostText(cost: any): string {
+  const parts = [cost.vendor_name_raw, cost.description];
+  const items = Array.isArray(cost.raw?.lineItems) ? cost.raw.lineItems : [];
+  for (const item of items) {
+    if (item && typeof item.description === 'string') parts.push(item.description);
+  }
+  return parts.filter(Boolean).join(' ');
+}
+
+async function buildScoredJobs(
   ctx: Ctx,
   orgId: string,
   costRecordId: string,
   workerId: string | null,
-): Promise<ProposedJob[]> {
+): Promise<{
+  cost: any;
+  ask: number;
+  autoProposeEnabled: boolean;
+  scored: ScoredJob[];
+} | null> {
   const cost = await getByUuid(ctx, 'cost_record', costRecordId);
-  if (!cost || cost.org_id !== orgId) return [];
+  if (!cost || cost.org_id !== orgId) return null;
 
   const settingsDoc = await getSettingsDoc(ctx, orgId);
   const ask = settingsDoc ? Number(settingsDoc.ask_threshold) : 0.55;
@@ -310,12 +343,28 @@ async function proposeInner(
     ? Boolean(settingsDoc.auto_propose_enabled)
     : true;
 
-  const [allJobs, visits, workerDays, estimateLines] = await Promise.all([
+  const [
+    allJobs,
+    visits,
+    workerDays,
+    estimateLines,
+    assignments,
+    costLines,
+  ] = await Promise.all([
     byOrg(ctx, 'job', orgId),
     byOrg(ctx, 'job_visit', orgId),
     byOrg(ctx, 'job_worker_day', orgId),
     byOrg(ctx, 'estimate_line', orgId),
+    byOrg(ctx, 'visit_assignment', orgId),
+    manyBy(ctx, 'cost_record_line', 'by_record', {
+      cost_record_id: costRecordId,
+    }),
   ]);
+  const assignedVisitIds = new Set(
+    assignments
+      .filter((row) => workerId && row.worker_id === workerId)
+      .map((row) => row.visit_id),
+  );
   const allocs = await byOrg(ctx, 'cost_allocation', orgId);
   const records = await byOrg(ctx, 'cost_record', orgId);
   const recordById = new Map(records.map((row) => [row.id, row]));
@@ -330,31 +379,63 @@ async function proposeInner(
     );
   }
   const materialBudgetByJob = new Map<string, number>();
+  const estimateTextByJob = new Map<string, string[]>();
   for (const line of estimateLines) {
-    if (line.line_type !== 'material') continue;
-    materialBudgetByJob.set(
-      line.job_id,
-      (materialBudgetByJob.get(line.job_id) ?? 0) + Number(line.total_cents ?? 0),
-    );
+    if (line.line_type === 'material') {
+      materialBudgetByJob.set(
+        line.job_id,
+        (materialBudgetByJob.get(line.job_id) ?? 0) + Number(line.total_cents ?? 0),
+      );
+    }
+    if (line.description || line.category) {
+      const list = estimateTextByJob.get(line.job_id) ?? [];
+      list.push([line.description, line.category].filter(Boolean).join(' '));
+      estimateTextByJob.set(line.job_id, list);
+    }
   }
-  const visitsByJob = new Map<string, string[]>();
+  const visitsByJob = new Map<string, { date: string; id: string }[]>();
   for (const visit of visits) {
     if (!visit.start_at) continue;
     const list = visitsByJob.get(visit.job_id) ?? [];
-    list.push(String(visit.start_at).slice(0, 10));
+    list.push({ date: String(visit.start_at).slice(0, 10), id: visit.id });
     visitsByJob.set(visit.job_id, list);
   }
 
   const costDate = String(cost.incurred_on).slice(0, 10);
-  const jobs = allJobs
-    .filter((job) => ['scheduled', 'in_progress'].includes(job.status))
+  const today = nowIso().slice(0, 10);
+  const amountCents = Number(cost.amount_cents);
+  const costText = [
+    jobCostText(cost),
+    ...costLines.map((line) =>
+      [line.description, line.category].filter(Boolean).join(' '),
+    ),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const scored: ScoredJob[] = allJobs
+    .filter((job) => {
+      if (['scheduled', 'in_progress'].includes(String(job.status))) return true;
+      if (String(job.status) !== 'completed' || !job.completed_at) return false;
+      return Math.abs(daysBetweenDates(today, String(job.completed_at).slice(0, 10))) <= 30;
+    })
     .map((job) => {
-      const dates = visitsByJob.get(job.id) ?? [];
+      const jobVisits = visitsByJob.get(job.id) ?? [];
+      const dates = jobVisits.map((visit) => visit.date).sort();
       let daysFromVisit: number | null = null;
       for (const date of dates) {
         const diff = Math.abs(daysBetweenDates(date, costDate));
         if (daysFromVisit === null || diff < daysFromVisit) daysFromVisit = diff;
       }
+      const lastVisitDate = dates.length > 0 ? dates[dates.length - 1] : null;
+      const crewOnSite = Boolean(
+        workerId &&
+          jobVisits.some(
+            (visit) =>
+              assignedVisitIds.has(visit.id) &&
+              Math.abs(daysBetweenDates(visit.date, costDate)) <= 1,
+          ),
+      );
       const crewNearby = Boolean(
         workerId &&
           workerDays.some(
@@ -364,44 +445,59 @@ async function proposeInner(
               Math.abs(daysBetweenDates(row.work_date, costDate)) <= 1,
           ),
       );
-      return {
-        job,
-        daysFromVisit,
-        crewNearby,
-        materialBudget: materialBudgetByJob.get(job.id) ?? 0,
-        materialSpent: materialSpentByJob.get(job.id) ?? 0,
-      };
-    })
-    .sort((a, b) => {
-      if (a.daysFromVisit === null && b.daysFromVisit !== null) return 1;
-      if (a.daysFromVisit !== null && b.daysFromVisit === null) return -1;
-      if (a.daysFromVisit !== null && b.daysFromVisit !== null) {
-        const diff = a.daysFromVisit - b.daysFromVisit;
-        if (diff !== 0) return diff;
-      }
-      return a.job.id < b.job.id ? -1 : a.job.id > b.job.id ? 1 : 0;
-    })
-    .slice(0, 50);
-
-  const amountCents = Number(cost.amount_cents);
-  const scored: ProposedJob[] = jobs
-    .map(({ job, daysFromVisit, crewNearby, materialBudget, materialSpent }) => {
-      const title =
-        job.title ?? (job.job_number ? `Job ${job.job_number}` : 'Untitled job');
+      const estimateText = (estimateTextByJob.get(job.id) ?? []).join(' ');
+      const title = jobLabel(job);
       const { score, signals } = scoreCandidate({
         daysFromVisit,
-        crewOnSite: false,
+        crewOnSite,
         crewNearby,
-        categoryOverlap: tokenOverlap(cost.vendor_name_raw, title),
-        amountFit: amountFit(amountCents, materialBudget, materialSpent),
+        categoryOverlap: Math.max(
+          tokenOverlap(costText, title),
+          tokenOverlap(costText, estimateText),
+        ),
+        amountFit: amountFit(
+          amountCents,
+          materialBudgetByJob.get(job.id) ?? 0,
+          materialSpentByJob.get(job.id) ?? 0,
+        ),
         distanceKm: null,
         prior: 0.5,
       });
-      return { jobId: job.id, title, score, signals };
+      return {
+        job,
+        daysFromVisit,
+        lastVisitDate,
+        crewNearby,
+        materialBudget: materialBudgetByJob.get(job.id) ?? 0,
+        materialSpent: materialSpentByJob.get(job.id) ?? 0,
+        score,
+        signals,
+      };
     })
     .filter((candidate) => candidate.score > 0)
-    .sort(compareProposedJobs)
-    .slice(0, 3);
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.job.id < b.job.id ? -1 : a.job.id > b.job.id ? 1 : 0;
+    });
+
+  return { cost, ask, autoProposeEnabled, scored };
+}
+
+async function proposeInner(
+  ctx: Ctx,
+  orgId: string,
+  costRecordId: string,
+  workerId: string | null,
+): Promise<ProposedJob[]> {
+  const built = await buildScoredJobs(ctx, orgId, costRecordId, workerId);
+  if (!built) return [];
+  const { cost, ask, autoProposeEnabled, scored: allScored } = built;
+  const scored: ProposedJob[] = allScored.slice(0, 3).map((candidate) => ({
+    jobId: candidate.job.id,
+    title: jobLabel(candidate.job),
+    score: candidate.score,
+    signals: candidate.signals,
+  }));
 
   const existingCandidates = await manyBy(ctx, 'match_candidate', 'by_record_model', {
     cost_record_id: costRecordId,
@@ -443,6 +539,228 @@ async function proposeInner(
   }
   return scored;
 }
+
+export const candidatesForAi = query({
+  args: {
+    orgId: v.string(),
+    costRecordId: v.string(),
+    workerId: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const built = await buildScoredJobs(
+      ctx,
+      args.orgId,
+      args.costRecordId,
+      args.workerId ?? null,
+    );
+    if (!built) return [];
+    const [customers, properties] = await Promise.all([
+      byOrg(ctx, 'customer', args.orgId),
+      byOrg(ctx, 'property', args.orgId),
+    ]);
+    const customerById = new Map(customers.map((row) => [row.id, row]));
+    const propertyById = new Map(properties.map((row) => [row.id, row]));
+    const estimateLines = await byOrg(ctx, 'estimate_line', args.orgId);
+    const estimatesByJob = new Map<string, string[]>();
+    for (const line of estimateLines) {
+      const label = [line.description, line.category].filter(Boolean).join(' ');
+      if (!label) continue;
+      const list = estimatesByJob.get(line.job_id) ?? [];
+      if (list.length < 8) list.push(label);
+      estimatesByJob.set(line.job_id, list);
+    }
+
+    return built.scored.slice(0, 20).map((candidate) => {
+      const job = candidate.job;
+      const customer = job.customer_id ? customerById.get(job.customer_id) : null;
+      const property = job.property_id ? propertyById.get(job.property_id) : null;
+      return {
+        jobId: job.id,
+        title: jobLabel(job),
+        jobNumber: job.job_number ?? null,
+        reference: job.reference ?? null,
+        customerName: customer?.display_name ?? null,
+        city: property?.city ?? null,
+        status: job.status,
+        scheduledDate: job.start_at ? String(job.start_at).slice(0, 10) : null,
+        lastVisitDate: candidate.lastVisitDate,
+        estimateLines: estimatesByJob.get(job.id) ?? [],
+        rulesScore: candidate.score,
+        signals: candidate.signals,
+      };
+    });
+  },
+});
+
+export const exceptionCosts = query({
+  args: { orgId: v.string(), limit: v.number() },
+  handler: async (ctx, args) => {
+    const rows = await byOrg(ctx, 'cost_record', args.orgId);
+    const limit = Math.max(1, Math.min(50, Math.trunc(args.limit)));
+    return rows
+      .filter(
+        (row) =>
+          !row.superseded_by_id &&
+          Number(row.allocated_cents) === 0 &&
+          ['unmatched', 'proposed'].includes(row.status) &&
+          !String(row.match_method ?? '').startsWith('llm:'),
+      )
+      .sort((a, b) => Number(b.amount_cents) - Number(a.amount_cents))
+      .slice(0, limit)
+      .map((row) => ({ id: row.id, amountCents: Number(row.amount_cents) }));
+  },
+});
+
+export const costFacts = query({
+  args: {
+    orgId: v.string(),
+    costRecordId: v.string(),
+    workerId: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const cost = await getByUuid(ctx, 'cost_record', args.costRecordId);
+    if (!cost || cost.org_id !== args.orgId) return null;
+    const [lines, vendor, worker] = await Promise.all([
+      manyBy(ctx, 'cost_record_line', 'by_record', {
+        cost_record_id: args.costRecordId,
+      }),
+      cost.vendor_id ? getByUuid(ctx, 'vendor', cost.vendor_id) : null,
+      args.workerId ? getByUuid(ctx, 'worker', args.workerId) : null,
+    ]);
+    const vendorName = vendor?.name ?? cost.vendor_name_raw ?? null;
+    const lineItems = lines
+      .map((line) => ({
+        description: [line.description, line.category]
+          .filter(Boolean)
+          .join(' ')
+          .trim(),
+        quantity: line.quantity ?? null,
+        amountCents: Number(line.amount_cents ?? 0),
+      }))
+      .filter((line) => line.description)
+      .slice(0, 20);
+    const sourceText = [
+      vendorName,
+      cost.description,
+      ...lineItems.map((line) => line.description),
+    ]
+      .filter(Boolean)
+      .join(' | ')
+      .slice(0, 2000);
+    return {
+      intent: 'receipt',
+      amountCents: Number(cost.amount_cents),
+      vendorName,
+      incurredOn: String(cost.incurred_on).slice(0, 10),
+      currency: cost.currency,
+      description: cost.description,
+      lineItems,
+      jobHint: null,
+      confidence: Number(cost.confidence ?? 0.6),
+      model: 'provider-import',
+      sourceText,
+      workerName: worker?.display_name ?? null,
+      matchMethod: cost.match_method ?? null,
+      status: cost.status,
+    };
+  },
+});
+
+export const saveAiCandidates = mutation({
+  args: {
+    orgId: v.string(),
+    costRecordId: v.string(),
+    modelVersion: v.string(),
+    candidates: v.array(
+      v.object({
+        jobId: v.string(),
+        confidence: v.number(),
+        reason: v.string(),
+        evidence: v.array(v.string()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const cost = await getByUuid(ctx, 'cost_record', args.costRecordId);
+    if (!cost || cost.org_id !== args.orgId) return [];
+    const jobs = await byOrg(ctx, 'job', args.orgId);
+    const jobById = new Map(jobs.map((job) => [job.id, job]));
+    const byJob = new Map<string, (typeof args.candidates)[number]>();
+    for (const candidate of args.candidates) {
+      if (!jobById.has(candidate.jobId)) continue;
+      const normalized = {
+        ...candidate,
+        confidence: Math.min(1, Math.max(0, candidate.confidence)),
+      };
+      const current = byJob.get(candidate.jobId);
+      if (!current || normalized.confidence > current.confidence) {
+        byJob.set(candidate.jobId, normalized);
+      }
+    }
+    const valid = [...byJob.values()]
+      .sort((a, b) => b.confidence - a.confidence)
+      .slice(0, 3);
+
+    const existing = await manyBy(ctx, 'match_candidate', 'by_record_model', {
+      cost_record_id: args.costRecordId,
+      model_version: args.modelVersion,
+    });
+    for (const row of existing) await ctx.db.delete(row._id);
+
+    const saved: ProposedJob[] = [];
+    for (const [index, candidate] of valid.entries()) {
+      const job = jobById.get(candidate.jobId)!;
+      const signals = {
+        confidence: candidate.confidence,
+        reason: candidate.reason,
+        evidence: candidate.evidence,
+        source: 'llm',
+      };
+      await ctx.db.insert('match_candidate', {
+        id: newId(),
+        org_id: args.orgId,
+        cost_record_id: args.costRecordId,
+        job_id: candidate.jobId,
+        rank: index + 1,
+        score: candidate.confidence,
+        signals,
+        model_version: args.modelVersion,
+        created_at: nowIso(),
+      });
+      saved.push({
+        jobId: candidate.jobId,
+        title: jobLabel(job),
+        score: candidate.confidence,
+        signals,
+      });
+    }
+
+    const settingsDoc = await getSettingsDoc(ctx, args.orgId);
+    const ask = settingsDoc ? Number(settingsDoc.ask_threshold) : 0.55;
+    const autoProposeEnabled = settingsDoc
+      ? Boolean(settingsDoc.auto_propose_enabled)
+      : true;
+    const top = saved[0];
+    if (
+      Number(cost.allocated_cents ?? 0) === 0 &&
+      ['unmatched', 'proposed'].includes(cost.status)
+    ) {
+      await ctx.db.patch(cost._id, {
+        status:
+          autoProposeEnabled && top && top.score >= ask
+            ? 'proposed'
+            : 'unmatched',
+        confidence: top ? top.score : null,
+        match_method: args.modelVersion,
+        updated_at: nowIso(),
+      });
+    }
+    for (const jobId of new Set(saved.map((candidate) => candidate.jobId))) {
+      await recomputeJobCostSummary(ctx, jobId);
+    }
+    return saved;
+  },
+});
 
 export const detectDuplicate = mutation({
   args: {
@@ -530,7 +848,8 @@ export const runSweep = mutation({
         (row) =>
           ['unmatched', 'proposed'].includes(row.status) &&
           Number(row.allocated_cents) === 0 &&
-          !row.superseded_by_id,
+          !row.superseded_by_id &&
+          !String(row.match_method ?? '').startsWith('llm:'),
       )
       .sort((a, b) => {
         const updated = String(b.updated_at).localeCompare(String(a.updated_at));

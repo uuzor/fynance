@@ -58,9 +58,7 @@ export class ChannelsController {
       throw new UnauthorizedException();
     }
 
-    for (const message of this.twilio.parseWebhook({ rawBody: '', params })) {
-      await this.channels.handleInbound(message);
-    }
+    this.process(this.twilio.parseWebhook({ rawBody: '', params }));
   }
 
   @Get('whatsapp')
@@ -94,8 +92,18 @@ export class ChannelsController {
       throw new UnauthorizedException();
     }
 
-    for (const message of this.whatsapp.parseWebhook({ rawBody, params: {} })) {
-      await this.channels.handleInbound(message);
+    this.process(this.whatsapp.parseWebhook({ rawBody, params: {} }));
+  }
+
+  /**
+   * Provider webhooks must return quickly; vision and classification calls run
+   * after the response. Inbound dedupe makes a provider retry harmless.
+   */
+  private process(messages: ReturnType<TwilioSmsChannel['parseWebhook']>): void {
+    for (const message of messages) {
+      void this.channels.handleInbound(message).catch((error) => {
+        this.logger.error(`inbound ${message.channel} processing failed: ${(error as Error).message}`);
+      });
     }
   }
 

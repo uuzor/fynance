@@ -374,6 +374,7 @@ export const allocate = mutation({
         cost_record_id: args.costRecordId,
         job_id: allocation.jobId,
         amount_cents: allocation.amountCents,
+        source: 'manual',
         created_by: args.actorId ?? null,
         created_at: nowIso(),
       });

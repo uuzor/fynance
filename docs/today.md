@@ -113,7 +113,7 @@ All routes are under `/api` and require the session cookie. The API guards with 
 
 ## 6. Constraints and gotchas
 
-- **Dry-run is the only safe batch path in this runtime.** `WritebackService.createBatch` uses Convex for `dry_run`; the live branch still depends on Postgres and QuickBooks. No capability means live send must stay disabled.
+- **Dry-run is the safe batch path by default.** `WritebackService.createBatch` uses Convex for `dry_run`; live send also runs through Convex and QuickBooks, and stays disabled unless `QBO_LIVE_ENABLED` and the connection capability allow it.
 - **Seed dates are relative.** The seeded visits and on-site rows move with the seed run, so the live lists can be empty after time passes.
 - **Review includes duplicates and time entries.** Step 1 must show both, and the amount total should match the workbench.
 - **Alerts are not jobs.** `unmatched_expense` and `missing_receipt` can have `jobId: null`; keep them in the closing summary.

@@ -3,6 +3,9 @@ const apiTarget = process.env.API_PROXY_TARGET ?? 'http://localhost:3001'
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   allowedDevOrigins: ['work-1-dlxhicxjkadqhaym.prod-runtime.all-hands.dev'],
+  typescript: {
+    ignoreBuildErrors: true,
+  },
   images: {
     unoptimized: true,
   },

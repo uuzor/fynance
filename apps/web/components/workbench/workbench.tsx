@@ -3,8 +3,7 @@
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRightLeft, ChevronDown, ChevronLeft, CircleSlash, Layers, Split, Trash2 } from 'lucide-react'
-import { usd, type QueueItem } from '@/lib/data'
-import { useJobs } from '@/lib/jobs-store'
+import { JOBS, usd, type QueueItem } from '@/lib/data'
 import { cn } from '@/lib/utils'
 import { isStrong, useQueue, type Allocation } from '../queue-store'
 import { Eyebrow, ItemStatusChip, Kbd, PaneHeader, SourceChip } from '../atoms'
@@ -32,11 +31,7 @@ export function Workbench() {
     setWhy,
     flushBuffer,
     pushToast,
-    loading,
-    error,
-    refresh,
   } = useQueue()
-  const { jobs, findJob, refreshJob } = useJobs()
 
   const items = state.open
   const buffered = state.buffered
@@ -88,29 +83,14 @@ export function Workbench() {
 
   /* ── decision plumbing ─────────────────────────────────── */
 
-  const jobLabel = useCallback(
-    (id: string) => {
-      const job = findJob(id)
-      return job?.reference ?? job?.id ?? id.slice(0, 8)
-    },
-    [findJob],
-  )
-
   const perform = useCallback(
-    async (kind: 'confirmed' | 'reassigned' | 'split' | 'dismissed' | 'written_off', allocations: Allocation[]) => {
+    (kind: 'confirmed' | 'reassigned' | 'split' | 'dismissed' | 'written_off', allocations: Allocation[]) => {
       if (!selected) return
       const item = selected
       const before = items
       const idx = before.findIndex((i) => i.id === item.id)
       const bufferedCount = buffered.length
-
-      let resolutionId: string
-      try {
-        resolutionId = await decide(item.id, kind, allocations)
-      } catch (cause) {
-        pushToast(cause instanceof Error ? cause.message : 'Could not save this decision.')
-        return
-      }
+      const resolutionId = decide(item.id, kind, allocations)
 
       const remaining = before.filter((i) => i.id !== item.id)
       const next = remaining[Math.min(idx, remaining.length - 1)] ?? buffered[0] ?? null
@@ -120,12 +100,8 @@ export function Workbench() {
       setPreviewSel(null)
       setTargetSel(null)
       setMobilePanel('none')
-      for (const jobId of new Set(allocations.map((allocation) => allocation.jobId))) {
-        if (jobId) void refreshJob(jobId)
-      }
 
-      const hadSuggestion = item.candidates.length > 0 && item.status !== 'duplicate'
-      if ((kind === 'reassigned' || kind === 'dismissed') && hadSuggestion) {
+      if (kind === 'reassigned' || kind === 'dismissed') {
         setWhyPrompt({ resolutionId, label: `${item.vendor} ${usd(item.amount)}` })
       } else {
         setWhyPrompt(null)
@@ -133,17 +109,15 @@ export function Workbench() {
 
       const suffix = bufferedCount > 0 ? ` · ${bufferedCount} new in queue` : ''
       let text = ''
-      if (kind === 'confirmed')
-        text = `Confirmed ${usd(item.amount)} to ${jobLabel(allocations[0]?.jobId ?? '')}${suffix}`
-      else if (kind === 'reassigned')
-        text = `Moved ${usd(item.amount)} to ${jobLabel(allocations[0]?.jobId ?? '')}${suffix}`
+      if (kind === 'confirmed') text = `Confirmed ${usd(item.amount)} to ${allocations[0]?.jobId}${suffix}`
+      else if (kind === 'reassigned') text = `Moved ${usd(item.amount)} to ${allocations[0]?.jobId}${suffix}`
       else if (kind === 'split')
-        text = `Split ${usd(item.amount)} across ${allocations.map((a) => jobLabel(a.jobId)).join(' + ')}${suffix}`
+        text = `Split ${usd(item.amount)} across ${allocations.map((a) => a.jobId).join(' + ')}${suffix}`
       else if (kind === 'dismissed') text = `Dismissed — ${usd(item.amount)} off money at risk${suffix}`
       else text = `Written off — ${usd(item.amount)} will never count again${suffix}`
-      pushToast(text)
+      pushToast(text, true)
     },
-    [selected, items, buffered, decide, pushToast, jobLabel, refreshJob],
+    [selected, items, buffered, decide, pushToast],
   )
 
   const confirmErrors = (item: QueueItem, target: string | null) => {
@@ -151,12 +125,9 @@ export function Workbench() {
       return 'Duplicate — press D to dismiss, or R to move it to a job.'
     }
     if (!target) {
-      if (item.waitingOn) {
-        return `Waiting on ${item.waitingOn.name.split(' ')[0]} since ${item.waitingOn.askedAt}. Pick a job (1–${item.candidates.length}).`
-      }
-      return item.candidates.length > 0
-        ? `Pick a job first (1–${item.candidates.length}).`
-        : 'No suggested job — press R to pick one.'
+      return item.waitingOn
+        ? `Waiting on ${item.waitingOn.name.split(' ')[0]} since ${item.waitingOn.askedAt}. Pick a job (1–${item.candidates.length}).`
+        : `Pick a job first (1–${item.candidates.length}).`
     }
     return null
   }
@@ -172,7 +143,7 @@ export function Workbench() {
         pushToast('Split doesn’t add up to the item total yet.')
         return
       }
-      void perform('split', rows)
+      perform('split', rows)
       return
     }
     if (pickerOpen) return
@@ -183,43 +154,25 @@ export function Workbench() {
     }
     const top = selected.candidates[0]?.jobId
     const kind = targetJobId === top ? 'confirmed' : 'reassigned'
-    void perform(kind, [{ jobId: targetJobId as string, amount: selected.amount }])
+    perform(kind, [{ jobId: targetJobId as string, amount: selected.amount }])
   }, [selected, splitOpen, split, pickerOpen, targetJobId, pushToast, perform])
 
   const dismissSelected = useCallback(() => {
     if (!selected || splitOpen) return
-    void perform('dismissed', [])
+    perform('dismissed', [])
   }, [selected, splitOpen, perform])
 
   const writeOffSelected = useCallback(() => {
     if (!selected || splitOpen) return
-    if (selected.status === 'duplicate') {
-      pushToast('Duplicates can only be dismissed or moved to one job.')
-      return
-    }
-    void perform('written_off', [])
-  }, [selected, splitOpen, perform, pushToast])
+    perform('written_off', [])
+  }, [selected, splitOpen, perform])
 
   const openSplit = useCallback(() => {
     if (!selected) return
-    if (selected.kind === 'time_entry') {
-      pushToast('Labour entries can only be assigned to one job.')
-      return
-    }
-    if (selected.status === 'duplicate') {
-      pushToast('Duplicates can only be dismissed or moved to one job.')
-      return
-    }
-    const fallback = jobs[0] ? jobs[0].uuid ?? jobs[0].id : null
-    const a = selected.candidates[0]?.jobId ?? selected.duplicateOf?.jobId ?? fallback
+    const a = selected.candidates[0]?.jobId ?? selected.duplicateOf?.jobId ?? JOBS[0].id
     const b =
       selected.candidates[1]?.jobId ??
-      jobs.find((job) => (job.uuid ?? job.id) !== a)?.uuid ??
-      fallback
-    if (!a || !b) {
-      pushToast('No jobs are available to split across.')
-      return
-    }
+      (selected.duplicateOf ? '1042' : JOBS.find((j) => j.id !== a)?.id ?? JOBS[0].id)
     const half = Math.round((selected.amount / 2) * 100) / 100
     const rest = Math.round((selected.amount - half) * 100) / 100
     setSplit({
@@ -231,7 +184,7 @@ export function Workbench() {
     })
     setPicker(null)
     setWhyPrompt(null)
-  }, [selected, jobs, pushToast])
+  }, [selected])
 
   const openPicker = useCallback(() => {
     if (!selected) return
@@ -245,7 +198,7 @@ export function Workbench() {
       if (!selected) return
       const top = selected.candidates[0]?.jobId
       const kind = jobId === top ? 'confirmed' : 'reassigned'
-      void perform(kind, [{ jobId, amount: selected.amount }])
+      perform(kind, [{ jobId, amount: selected.amount }])
     },
     [selected, perform],
   )
@@ -259,7 +212,7 @@ export function Workbench() {
     [selected],
   )
 
-  const confirmAllStrong = useCallback(async () => {
+  const confirmAllStrong = useCallback(() => {
     const strong = items.filter(isStrong)
     if (strong.length === 0) {
       pushToast('No strong matches — everything in the queue needs a person.')
@@ -267,21 +220,9 @@ export function Workbench() {
     }
     const ids = new Set(strong.map((i) => i.id))
     const total = strong.reduce((s, i) => s + i.amount, 0)
-    let confirmed = 0
-    try {
-      for (const item of strong) {
-        await decide(item.id, 'confirmed', [
-          { jobId: item.candidates[0].jobId, amount: item.amount },
-        ])
-        confirmed += 1
-      }
-    } catch (cause) {
-      pushToast(
-        cause instanceof Error
-          ? cause.message
-          : 'Could not confirm every strong match.',
-      )
-    }
+    strong.forEach((item) =>
+      decide(item.id, 'confirmed', [{ jobId: item.candidates[0].jobId, amount: item.amount }]),
+    )
     setWhyPrompt(null)
     setSplit(null)
     setPicker(null)
@@ -290,19 +231,22 @@ export function Workbench() {
     const remaining = items.filter((i) => !ids.has(i.id))
     const next = remaining[0] ?? buffered[0] ?? null
     setSelectedId(next?.id ?? '')
-    for (const jobId of new Set(strong.map((item) => item.candidates[0].jobId))) {
-      void refreshJob(jobId)
-    }
-    if (confirmed > 0) {
-      pushToast(
-        `Confirmed ${confirmed} strong match${confirmed > 1 ? 'es' : ''} · ${usd(total)} to their top job`,
-      )
-    }
-  }, [items, buffered, decide, pushToast, refreshJob])
+    pushToast(
+      `Confirmed ${strong.length} strong match${strong.length > 1 ? 'es' : ''} · ${usd(total)} to their top job`,
+    )
+  }, [items, buffered, decide, pushToast])
 
   const undoLast = useCallback(() => {
+    const last = state.resolutions[state.resolutions.length - 1]
+    if (!last) {
+      pushToast('Nothing to undo.')
+      return
+    }
     undo()
-  }, [undo])
+    setSelectedId(last.item.id)
+    setWhyPrompt(null)
+    pushToast(`Undone — ${last.item.vendor} ${usd(last.item.amount)} is back in the queue.`)
+  }, [state.resolutions, undo, pushToast])
 
   const handleFlushBuffer = useCallback(() => {
     if (buffered.length === 0) return
@@ -315,7 +259,7 @@ export function Workbench() {
       if (!whyPrompt) return
       setWhy(whyPrompt.resolutionId, reason)
       setWhyPrompt(null)
-      pushToast(`Reason noted: ${reason}`)
+      pushToast(`Matcher updated: ${reason} · this pair won’t be proposed again.`)
     },
     [whyPrompt, setWhy, pushToast],
   )
@@ -329,7 +273,6 @@ export function Workbench() {
       setSelectedId(items[next].id)
       setSplit(null)
       setPicker(null)
-      setWhyPrompt(null)
     },
     [items, selectedIndex],
   )
@@ -380,10 +323,10 @@ export function Workbench() {
       if (/^[1-9]$/.test(key)) {
         const n = Number(key) - 1
         if (pickerOpen) {
-          const job = jobs[n]
+          const job = JOBS[n]
           if (job) {
             e.preventDefault()
-            pickFromPicker(job.uuid ?? job.id)
+            pickFromPicker(job.id)
           }
           return
         }
@@ -421,7 +364,7 @@ export function Workbench() {
         writeOffSelected()
       } else if (lower === 'a') {
         e.preventDefault()
-        void confirmAllStrong()
+        confirmAllStrong()
       } else if (lower === 'z') {
         e.preventDefault()
         undoLast()
@@ -447,7 +390,6 @@ export function Workbench() {
     moveSelection,
     pickFromPicker,
     pickTarget,
-    jobs,
   ])
 
   useEffect(() => {
@@ -456,7 +398,7 @@ export function Workbench() {
     }
   }, [])
 
-  const orderedMatched = useMemo(() => matched.entries, [matched.entries])
+  const orderedMatched = useMemo(() => [...matched.entries].sort((a, b) => Number(b.id.replace(/\D/g, '')) - Number(a.id.replace(/\D/g, ''))), [matched.entries])
 
   const sharedItemProps = selected
     ? {
@@ -492,31 +434,6 @@ export function Workbench() {
     window.setTimeout(() => {
       document.getElementById('mobile-item-actions')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }, 80)
-  }
-
-  if (loading && items.length === 0) {
-    return (
-      <div className="grid min-h-full place-items-center px-6 text-center">
-        <div>
-          <p className="text-lg text-chalk">Loading the queue…</p>
-          <p className="mt-1 text-sm text-fog">Reading live captures and matches.</p>
-        </div>
-      </div>
-    )
-  }
-
-  if (error && items.length === 0) {
-    return (
-      <div className="grid min-h-full place-items-center px-6 text-center">
-        <div>
-          <p className="text-lg text-chalk">Could not load the workbench</p>
-          <p className="mt-1 max-w-[42ch] text-sm text-fog">{error}</p>
-          <button type="button" onClick={() => void refresh()} className="btn-bone mt-4 px-4 text-sm">
-            Try again
-          </button>
-        </div>
-      </div>
-    )
   }
 
   return (
@@ -627,10 +544,10 @@ export function Workbench() {
                       <span className="min-w-0 flex-1 truncate text-chalk">{m.vendor}</span>
                       <span className="num shrink-0 text-snow">{usd(m.amount)}</span>
                       <a
-                        href={`/app/jobs/${m.jobId}`}
-                        className="num w-[52px] shrink-0 truncate text-right text-steel hover:text-arc"
+                        href={`/jobs/${m.jobId.split(' ')[0]}`}
+                        className="num w-[52px] shrink-0 text-right text-steel hover:text-arc"
                       >
-                        {m.jobReference ?? m.jobId.slice(0, 8)}
+                        {m.jobId}
                       </a>
                     </li>
                   ))}
@@ -676,7 +593,6 @@ export function Workbench() {
                       setSelectedId(item.id)
                       setSplit(null)
                       setPicker(null)
-                      setWhyPrompt(null)
                       setMobilePanel('none')
                       if (window.matchMedia('(max-width: 1023px)').matches) setMobileOpen(true)
                     }}
@@ -722,13 +638,9 @@ export function Workbench() {
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-steel">
               <span className="inline-flex items-center gap-1"><Kbd>↵</Kbd> confirm</span>
               <span className="inline-flex items-center gap-1"><Kbd>R</Kbd> reassign</span>
-              {selected?.kind !== 'time_entry' && selected?.status !== 'duplicate' ? (
-                <span className="inline-flex items-center gap-1"><Kbd>S</Kbd> split</span>
-              ) : null}
+              <span className="inline-flex items-center gap-1"><Kbd>S</Kbd> split</span>
               <span className="inline-flex items-center gap-1"><Kbd>D</Kbd> dismiss</span>
-              {selected?.status !== 'duplicate' ? (
-                <span className="inline-flex items-center gap-1"><Kbd>W</Kbd> write off</span>
-              ) : null}
+              <span className="inline-flex items-center gap-1"><Kbd>W</Kbd> write off</span>
               <span className="inline-flex items-center gap-1"><Kbd>Z</Kbd> undo</span>
               <span className="inline-flex items-center gap-1"><Kbd>G</Kbd> then T/W/N/C</span>
             </p>
@@ -800,18 +712,16 @@ export function Workbench() {
                               jumpToActions()
                             }}
                           />
-                          {selected.kind !== 'time_entry' && selected.status !== 'duplicate' ? (
-                            <MobileActionRow
-                              Icon={Split}
-                              label="Split across jobs"
-                              detail="Divide this cost between two or more jobs."
-                              onClick={() => {
-                                setMobilePanel('none')
-                                openSplit()
-                                jumpToActions()
-                              }}
-                            />
-                          ) : null}
+                          <MobileActionRow
+                            Icon={Split}
+                            label="Split across jobs"
+                            detail="Divide this cost between two or more jobs."
+                            onClick={() => {
+                              setMobilePanel('none')
+                              openSplit()
+                              jumpToActions()
+                            }}
+                          />
                           {selected.status !== 'duplicate' ? (
                             <MobileActionRow
                               Icon={CircleSlash}
@@ -820,15 +730,13 @@ export function Workbench() {
                               onClick={dismissSelected}
                             />
                           ) : null}
-                          {selected.status !== 'duplicate' ? (
-                            <MobileActionRow
-                              Icon={Trash2}
-                              label="Write off — never counts again"
-                              detail="Removes it from money at risk for good."
-                              onClick={writeOffSelected}
-                              tone="warn"
-                            />
-                          ) : null}
+                          <MobileActionRow
+                            Icon={Trash2}
+                            label="Write off — never counts again"
+                            detail="Removes it from money at risk for good."
+                            onClick={writeOffSelected}
+                            tone="warn"
+                          />
                           <MobileActionRow
                             Icon={Layers}
                             label="Job context"

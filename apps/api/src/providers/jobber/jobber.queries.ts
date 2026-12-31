@@ -15,8 +15,18 @@ const JOB_FIELDS = `
   updatedAt
   client { id firstName lastName companyName }
   property { id address { street1 street2 city province postalCode country } }
-  visits(first: 25) { edges { node { id startAt endAt visitStatus } } }
-  lineItems(first: 50) {
+  visits(first: 100) {
+    edges {
+      node {
+        id
+        startAt
+        endAt
+        visitStatus
+        assignedUsers(first: 25) { edges { node { id name { full } } } }
+      }
+    }
+  }
+  lineItems(first: 100) {
     nodes {
       id
       name
@@ -48,6 +58,8 @@ const TIMESHEET_FIELDS = `
   endAt
   finalDuration
   labourRate
+  approved
+  payable
   job { id }
   user { id name { full } }
 `;
@@ -90,7 +102,7 @@ export const PROBE_TYPES: Record<string, string[]> = {
   Address: ['street1', 'street2', 'city', 'province', 'postalCode', 'country'],
   Visit: ['id', 'startAt', 'endAt', 'visitStatus'],
   Expense: ['id', 'title', 'description', 'date', 'total', 'linkedJob'],
-  TimeSheetEntry: ['id', 'startAt', 'endAt', 'finalDuration', 'labourRate', 'job', 'user'],
+  TimeSheetEntry: ['id', 'startAt', 'endAt', 'finalDuration', 'labourRate', 'approved', 'payable', 'job', 'user'],
   User: ['id', 'name'],
 };
 

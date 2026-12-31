@@ -59,7 +59,6 @@ describe('mapPurchase', () => {
             AccountRef: { value: '66', name: 'Materials' },
             ProjectRef: { value: 'proj-1042', name: 'Patio' },
             CustomerRef: { value: 'cust-7', name: 'G&M' },
-            ItemRef: undefined,
           },
         },
       ],

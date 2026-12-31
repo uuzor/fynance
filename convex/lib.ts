@@ -638,15 +638,68 @@ export async function syncCostRecordAllocation(
       : allocated > 0
         ? "proposed"
         : "unmatched";
+  const providerAllocationRemains = allocations.some(
+    (row) =>
+      row.source === "provider_link" ||
+      (row.source == null && row.created_by == null),
+  );
   await ctx.db.patch(record._id, {
     allocated_cents: allocated,
     status,
+    ...(record.match_method === "provider_link" && !providerAllocationRemains
+      ? { match_method: null, confidence: null }
+      : {}),
     updated_at: nowIso(),
   });
   const jobIds = new Set<string>(allocations.map((row) => row.job_id));
   for (const jobId of extraJobIds) if (jobId) jobIds.add(jobId);
   for (const jobId of jobIds) await recomputeJobCostSummary(ctx, jobId);
   return await getByUuid(ctx, "cost_record", costRecordId);
+}
+
+export interface ProviderAllocation {
+  jobId: string;
+  amountCents: number;
+}
+
+/**
+ * Provider links are authoritative. Replacing them must also remove the old
+ * provider allocation, otherwise a moved/removed link leaves the record on the
+ * previous job (or makes the next allocation exceed the record amount).
+ * Legacy rows have no `source`; a null creator identifies the old provider path.
+ */
+export async function replaceProviderAllocations(
+  ctx: Ctx,
+  orgId: string,
+  costRecordId: string,
+  allocations: ProviderAllocation[],
+  options: { authoritative?: boolean } = {},
+): Promise<void> {
+  const existing = await manyBy(ctx, "cost_allocation", "by_record", {
+    cost_record_id: costRecordId,
+  });
+  const affectedJobs = new Set<string>(existing.map((row) => row.job_id));
+  for (const row of existing) {
+    const legacyProvider = row.source == null && row.created_by == null;
+    if (options.authoritative || row.source === "provider_link" || legacyProvider) {
+      await ctx.db.delete(row._id);
+    }
+  }
+  for (const allocation of allocations) {
+    if (!allocation.jobId || allocation.amountCents <= 0) continue;
+    affectedJobs.add(allocation.jobId);
+    await ctx.db.insert("cost_allocation", {
+      id: newId(),
+      org_id: orgId,
+      cost_record_id: costRecordId,
+      job_id: allocation.jobId,
+      amount_cents: allocation.amountCents,
+      source: "provider_link",
+      created_by: null,
+      created_at: nowIso(),
+    });
+  }
+  await syncCostRecordAllocation(ctx, costRecordId, [...affectedJobs]);
 }
 
 export async function supersedeCostRecord(

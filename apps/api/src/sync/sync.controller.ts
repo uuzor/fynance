@@ -9,7 +9,6 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { QuickBooksReconciliationService } from '../accounting/reconciliation.service.js';
-import { DbService } from '../db/db.service.js';
 import { ConnectionsService } from '../connections/connections.service.js';
 import { OrgGuard, OrgId } from '../tenancy/org-context.js';
 import { JobberJobSyncService } from './jobber-jobs.service.js';
@@ -22,7 +21,6 @@ export class SyncController {
     private readonly sync: SyncService,
     private readonly jobberJobs: JobberJobSyncService,
     private readonly connections: ConnectionsService,
-    private readonly db: DbService,
     private readonly reconciliation: QuickBooksReconciliationService,
   ) {}
 
@@ -37,8 +35,6 @@ export class SyncController {
       return this.sync.syncAll(orgId, connectionId, 'backfill');
     }
 
-    // Jobs are migrated to Convex; expenses and timesheets still use the
-    // Postgres path until their own migration lands.
     const result: Record<string, unknown> = {};
     try {
       result.jobs = await this.jobberJobs.sync(orgId, connectionId, 'backfill');
@@ -57,17 +53,7 @@ export class SyncController {
 
   @Get('connections/:id/runs')
   async runs(@OrgId() orgId: string, @Param('id') connectionId: string) {
-    return this.db.withOrg(orgId, async (client) => {
-      const result = await client.query(
-        `select id, resource, mode::text, status, started_at, finished_at, stats, error
-           from sync_run
-          where connection_id = $1
-          order by started_at desc, id desc
-          limit 25`,
-        [connectionId],
-      );
-      return result.rows;
-    });
+    return this.sync.listRuns(orgId, connectionId);
   }
 
   /** Backfill of one resource, useful while a resource is being debugged. */

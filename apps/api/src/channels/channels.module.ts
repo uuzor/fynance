@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AiModule } from '../ai/ai.module.js';
 import { AlertsModule } from '../alerts/alerts.module.js';
 import {
   NoopReceiptExtractor,
@@ -12,7 +13,7 @@ import { TwilioSmsChannel } from './twilio-sms.channel.js';
 import { WhatsAppChannel } from './whatsapp.channel.js';
 
 @Module({
-  imports: [MatchingModule, AlertsModule],
+  imports: [AiModule, MatchingModule, AlertsModule],
   controllers: [ChannelsController],
   providers: [
     TwilioSmsChannel,

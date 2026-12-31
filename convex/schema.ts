@@ -388,6 +388,8 @@ const timeEntry = defineTable({
   loaded_rate_cents: nullableNumber,
   currency: v.string(),
   status: v.string(),
+  approved: v.optional(v.union(v.boolean(), v.null())),
+  payable: v.optional(v.union(v.boolean(), v.null())),
   confidence: nullableNumber,
   ingest_key: v.string(),
   raw: any,
@@ -474,6 +476,7 @@ const costAllocation = defineTable({
   cost_record_id: v.string(),
   job_id: v.string(),
   amount_cents: v.number(),
+  source: v.optional(v.string()),
   created_by: nullableString,
   created_at: iso,
 })
@@ -539,6 +542,7 @@ const channelPendingConfirm = defineTable({
   cost_record_id: v.string(),
   state: v.string(),
   candidates: any,
+  model_version: v.optional(v.string()),
   created_at: iso,
   expires_at: iso,
 })

@@ -156,12 +156,13 @@ export class QuickBooksClient {
     realmId: string,
     startPosition = 1,
     pageSize = 100,
+    since: string | null = null,
   ): Promise<QboPurchase[]> {
     const result = await this.query<QboPurchase>(
       orgId,
       connectionId,
       realmId,
-      purchasePageQuery(startPosition, pageSize),
+      purchasePageQuery(startPosition, pageSize, since),
     );
     const purchases = result.QueryResponse?.Purchase;
     return Array.isArray(purchases) ? purchases : [];

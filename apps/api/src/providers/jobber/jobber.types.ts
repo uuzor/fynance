@@ -29,6 +29,7 @@ export interface JobberVisit {
   startAt?: string | null;
   endAt?: string | null;
   visitStatus?: string | null;
+  assignedUsers?: { edges?: { node: JobberUser }[] } | null;
 }
 
 export interface JobberLineItemNode {
@@ -82,6 +83,8 @@ export interface JobberTimesheet {
   endAt?: string | null;
   finalDuration?: number | null;
   labourRate?: number | null;
+  approved?: boolean | null;
+  payable?: boolean | null;
   job?: { id: string } | null;
   user?: JobberUser | null;
 }

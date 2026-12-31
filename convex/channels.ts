@@ -263,6 +263,7 @@ export const pendingFor = query({
       cost_record_id: row.cost_record_id,
       state: row.state,
       candidates: row.candidates ?? [],
+      model_version: row.model_version ?? null,
       phone: args.phone,
       channel: args.channel,
     };
@@ -278,6 +279,7 @@ export const savePending = mutation({
     costRecordId: v.string(),
     state: v.string(),
     candidates: v.any(),
+    modelVersion: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const existing = await oneBy(
@@ -298,6 +300,7 @@ export const savePending = mutation({
         cost_record_id: args.costRecordId,
         state: args.state,
         candidates: args.candidates ?? [],
+        model_version: args.modelVersion ?? undefined,
         created_at: now.toISOString(),
         expires_at: expires,
       });
@@ -311,6 +314,7 @@ export const savePending = mutation({
         cost_record_id: args.costRecordId,
         state: args.state,
         candidates: args.candidates ?? [],
+        model_version: args.modelVersion ?? undefined,
         created_at: now.toISOString(),
         expires_at: expires,
       });
@@ -347,6 +351,9 @@ export const loadCost = query({
       amount_cents: row.amount_cents,
       currency: row.currency,
       vendor_name_raw: row.vendor_name_raw,
+      description: row.description ?? null,
+      incurred_on: row.incurred_on,
+      raw: row.raw ?? null,
     };
   },
 });
@@ -359,6 +366,7 @@ export const createCostRecord = mutation({
     description: v.string(),
     incurredOn: v.string(),
     ingestKey: v.string(),
+    raw: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
     const existing = await oneBy(ctx, "cost_record", "by_org_ingest", {
@@ -391,7 +399,7 @@ export const createCostRecord = mutation({
       superseded_by_id: null,
       ingest_key: args.ingestKey,
       created_by: null,
-      raw: null,
+      raw: args.raw ?? null,
       created_at: now,
       updated_at: now,
     });
@@ -508,6 +516,7 @@ export const completeAmount = mutation({
     costRecordId: v.string(),
     amountCents: v.number(),
     vendor: nullableString,
+    facts: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
     const pending = await getByUuid(
@@ -518,9 +527,19 @@ export const completeAmount = mutation({
     if (!pending || pending.org_id !== args.orgId) return null;
     const record = await getByUuid(ctx, "cost_record", args.costRecordId);
     if (!record || record.org_id !== args.orgId) return null;
+    const facts = args.facts ?? record.raw ?? null;
     await ctx.db.patch(record._id, {
       amount_cents: args.amountCents,
-      vendor_name_raw: args.vendor ?? record.vendor_name_raw,
+      vendor_name_raw:
+        args.vendor ??
+        (facts && typeof facts.vendorName === "string"
+          ? facts.vendorName
+          : record.vendor_name_raw),
+      description:
+        facts && typeof facts.description === "string"
+          ? facts.description
+          : record.description,
+      raw: facts,
       updated_at: nowIso(),
     });
     await deleteDoc(ctx, pending);
@@ -534,6 +553,8 @@ export const confirmPending = mutation({
     pendingId: v.string(),
     chosenJobId: v.string(),
     candidates: v.any(),
+    modelVersion: v.optional(v.union(v.string(), v.null())),
+    features: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
     const pending = await getByUuid(
@@ -567,6 +588,7 @@ export const confirmPending = mutation({
         cost_record_id: cost.id,
         job_id: job.id,
         amount_cents: amountCents,
+        source: 'manual',
         created_by: null,
         created_at: nowIso(),
       });
@@ -580,8 +602,8 @@ export const confirmPending = mutation({
       chosen_job_id: job.id,
       allocations: null,
       candidate_snapshot: args.candidates ?? [],
-      features: {},
-      model_version: "rules-v1",
+      features: args.features ?? {},
+      model_version: args.modelVersion ?? "rules-v1",
       decided_by_type: "technician",
       decided_by: null,
       decided_at: nowIso(),
@@ -593,13 +615,22 @@ export const confirmPending = mutation({
       amountCents,
       currency: cost.currency,
       vendor: cost.vendor_name_raw,
-      jobTitle: job.title,
+      jobTitle:
+        job.display_name ??
+        job.title ??
+        (job.job_number ? `Job ${job.job_number}` : "Untitled job"),
     };
   },
 });
 
 export const rejectPending = mutation({
-  args: { orgId: v.string(), pendingId: v.string(), candidates: v.any() },
+  args: {
+    orgId: v.string(),
+    pendingId: v.string(),
+    candidates: v.any(),
+    modelVersion: v.optional(v.union(v.string(), v.null())),
+    features: v.optional(v.any()),
+  },
   handler: async (ctx, args) => {
     const pending = await getByUuid(
       ctx,
@@ -615,8 +646,8 @@ export const rejectPending = mutation({
       chosen_job_id: null,
       allocations: null,
       candidate_snapshot: args.candidates ?? [],
-      features: {},
-      model_version: "rules-v1",
+      features: args.features ?? {},
+      model_version: args.modelVersion ?? "rules-v1",
       decided_by_type: "technician",
       decided_by: null,
       decided_at: nowIso(),

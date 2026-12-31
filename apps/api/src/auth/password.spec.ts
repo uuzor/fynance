@@ -31,7 +31,7 @@ describe('password hashing', () => {
 
   it('verifies both seeded demo account hashes with demo1234', () => {
     const seed = readFileSync(
-      new URL('../../../../db/seed.sql', import.meta.url),
+      new URL('../../../../convex/seed.ts', import.meta.url),
       'utf8',
     );
     const hashes = seed.match(/scrypt\$[A-Za-z0-9_$-]+/g) ?? [];

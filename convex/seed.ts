@@ -1127,6 +1127,7 @@ export const run = mutation({
         cost_record_id: `f1a2b3c4-0000-4000-8000-000000000${record}`,
         job_id: `f1a2b3c4-0000-4000-8000-000000000${job}`,
         amount_cents: amount,
+        source: 'seed',
         created_by: null,
       });
     }

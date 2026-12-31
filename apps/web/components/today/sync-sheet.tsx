@@ -3,62 +3,31 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import { ArrowUpRight, ChevronRight, RefreshCw } from 'lucide-react'
-import { usd } from '@/lib/data'
-import { cn } from '@/lib/utils'
+import { TODAY, usd } from '@/lib/data'
 import { useQueue } from '../queue-store'
 import { Eyebrow, SourceChip } from '../atoms'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { useToday } from './today-store'
 
-function timeLabel(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-  })
-    .format(date)
-    .replace(' ', '')
-    .toLowerCase()
-}
+const FEEDS = [
+  { name: 'QuickBooks', detail: 'Card feed', synced: '40s ago' },
+  { name: 'Jobber', detail: 'Jobs & crew', synced: '12s ago' },
+]
 
-function relative(value: string | null) {
-  if (!value) return 'never'
-  const then = new Date(value).getTime()
-  if (!Number.isFinite(then)) return 'never'
-  const minutes = Math.max(0, Math.round((Date.now() - then) / 60000))
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  return `${Math.round(hours / 24)}d ago`
-}
+type Feed = (typeof FEEDS)[number]['name']
 
 export function SyncStrip() {
-  const { pushToast } = useQueue()
-  const { data, syncFeed } = useToday()
+  const { state, flushBuffer, pushToast } = useQueue()
   const [open, setOpen] = useState(false)
-  const [syncing, setSyncing] = useState<string | null>(null)
+  const buffered = state.buffered
+  const bufferedSum = buffered.reduce((sum, item) => sum + item.amount, 0)
 
-  const feeds = data?.feeds ?? []
-  const arrivals = data?.review.items ?? []
-  const arrivalsSum = (data?.review.totalCents ?? 0) / 100
-  const connected = feeds.filter((feed) => feed.status === 'Connected').length
+  const syncFeed = (name: Feed) => pushToast(`${name} synced — 0 changes.`)
 
-  const sync = async (connectionId: string | null, name: string) => {
-    if (!connectionId) {
-      pushToast(`${name} is not connected yet.`)
-      return
-    }
-    setSyncing(connectionId)
-    try {
-      await syncFeed(connectionId)
-      pushToast(`${name} synced.`)
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : `${name} sync failed.`)
-    } finally {
-      setSyncing(null)
-    }
+  const letArrivalsIn = () => {
+    if (buffered.length === 0) return
+    flushBuffer()
+    pushToast(`${buffered.length} arrival${buffered.length > 1 ? 's' : ''} entered the queue.`)
+    setOpen(false)
   }
 
   return (
@@ -67,31 +36,20 @@ export function SyncStrip() {
         type="button"
         onClick={() => setOpen(true)}
         aria-haspopup="dialog"
-        aria-label={`Feeds and sync. ${arrivals.length} new arrivals waiting. Open details.`}
+        aria-label={`Feeds and sync. ${buffered.length} new arrivals waiting. Open details.`}
         className="surface focus-ring flex w-full items-center gap-2 rounded-[12px] px-3 py-2 text-left text-2xs text-fog transition-colors hover:bg-soft-2"
       >
-        {feeds.length > 0 ? (
-          feeds.map((feed) => (
-            <span key={feed.id} className="inline-flex items-center gap-1">
-              <span
-                className={cn(
-                  'pulse-dot size-[6px] rounded-full',
-                  feed.status === 'Connected' ? 'bg-mint' : 'bg-steel',
-                )}
-                aria-hidden
-              />
-              {feed.name}
-            </span>
-          ))
-        ) : (
-          <span className="inline-flex items-center gap-1">
-            <span className="pulse-dot size-[6px] rounded-full bg-steel" aria-hidden />
-            Feeds
-          </span>
-        )}
+        <span className="inline-flex items-center gap-1">
+          <span className="pulse-dot size-[6px] rounded-full bg-mint" aria-hidden />
+          QuickBooks
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="pulse-dot size-[6px] rounded-full bg-mint" aria-hidden />
+          Jobber
+        </span>
         <span aria-hidden className="hidden h-3 w-px bg-line sm:block" />
         <span className="num ml-auto truncate text-chalk sm:ml-0">
-          {arrivals.length > 0 ? `${arrivals.length} new · ${usd(arrivalsSum)}` : 'No new arrivals'}
+          {buffered.length > 0 ? `${buffered.length} new · ${usd(bufferedSum)}` : 'No new arrivals'}
         </span>
         <ChevronRight className="size-3.5 shrink-0 text-steel" aria-hidden />
       </button>
@@ -112,77 +70,58 @@ export function SyncStrip() {
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
             <div className="flex items-center justify-between gap-2">
               <Eyebrow>Live mirrors</Eyebrow>
-              <span className="num text-2xs text-steel">
-                {data ? `as of ${timeLabel(data.asOf)}` : 'not loaded'}
-              </span>
+              <span className="num text-2xs text-steel">as of {TODAY.nowLabel}</span>
             </div>
             <ul className="mt-2 space-y-2">
-              {feeds.map((feed) => {
-                const isSyncing = Boolean(feed.connectionId) && syncing === feed.connectionId
-                return (
-                  <li key={feed.id} className="surface flex items-center gap-3 rounded-[12px] px-3 py-2.5">
-                    <span
-                      className={cn(
-                        'pulse-dot size-[7px] shrink-0 rounded-full',
-                        feed.status === 'Connected' ? 'bg-mint' : 'bg-steel',
-                      )}
-                      aria-hidden
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm text-snow">{feed.name}</span>
-                      <span className="num block truncate text-2xs text-fog">
-                        {feed.role.split('.')[0]} · synced {relative(feed.lastSyncAt)}
-                      </span>
+              {FEEDS.map((feed) => (
+                <li key={feed.name} className="surface flex items-center gap-3 rounded-[12px] px-3 py-2.5">
+                  <span className="pulse-dot size-[7px] shrink-0 rounded-full bg-mint" aria-hidden />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm text-snow">{feed.name}</span>
+                    <span className="num block truncate text-2xs text-fog">
+                      {feed.detail} · synced {feed.synced}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void sync(feed.connectionId, feed.name)}
-                      disabled={!feed.connectionId || isSyncing}
-                      title={feed.connectionId ? undefined : 'Connect this feed first'}
-                      className="btn-ghost h-[30px] shrink-0 px-2.5 text-2xs disabled:opacity-40"
-                    >
-                      <RefreshCw
-                        className={cn('size-3', isSyncing && 'animate-spin')}
-                        aria-hidden
-                      />
-                      {isSyncing ? 'Syncing' : 'Sync'}
-                    </button>
-                  </li>
-                )
-              })}
-              {feeds.length === 0 ? (
-                <li className="text-sm text-fog">No feeds are connected yet.</li>
-              ) : null}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => syncFeed(feed.name)}
+                    className="btn-ghost h-[30px] shrink-0 px-2.5 text-2xs"
+                  >
+                    <RefreshCw className="size-3" aria-hidden />
+                    Sync
+                  </button>
+                </li>
+              ))}
             </ul>
 
             <div className="mt-5 flex items-center justify-between gap-2">
-              <Eyebrow>In the review queue</Eyebrow>
-              <span className="num text-2xs text-steel">{arrivals.length}</span>
+              <Eyebrow>Waiting to enter the queue</Eyebrow>
+              <span className="num text-2xs text-steel">{buffered.length}</span>
             </div>
-            {arrivals.length > 0 ? (
+            {buffered.length > 0 ? (
               <>
                 <ul className="surface mt-2 overflow-hidden rounded-[12px]">
-                  {arrivals.slice(0, 8).map((item) => (
+                  {buffered.map((item) => (
                     <li
-                      key={`${item.kind}-${item.id}`}
+                      key={item.id}
                       className="hair-b flex items-center gap-2.5 px-3 py-2.5 text-sm last:border-b-0"
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-chalk">{item.vendor}</span>
                         <span className="num block truncate text-2xs text-steel">
-                          {item.source === 'qbo' ? 'QuickBooks purchase' : 'Texted receipt'} · {relative(item.createdAt)}
+                          {item.source === 'qbo' ? 'QuickBooks purchase' : 'Texted receipt'} · {item.arrivalLabel}
                         </span>
                       </span>
                       <SourceChip kind={item.source} />
-                      <span className="num shrink-0 text-snow">{usd(item.amountCents / 100)}</span>
+                      <span className="num shrink-0 text-snow">{usd(item.amount)}</span>
                     </li>
                   ))}
                 </ul>
-                <Link href="/app" onClick={() => setOpen(false)} className="btn-bone mt-3 inline-flex h-[38px] w-full items-center justify-center text-sm">
-                  Open the workbench
-                </Link>
+                <button type="button" onClick={letArrivalsIn} className="btn-bone mt-3 h-[38px] w-full text-sm">
+                  Let {buffered.length} in now
+                </button>
                 <p className="mt-2 text-2xs leading-relaxed text-fog">
-                  These items are already in the review queue. Clear them there before sending the day’s batch.
+                  Arrivals wait so the item in front of you does not change mid-decision.
                 </p>
               </>
             ) : (
@@ -198,9 +137,7 @@ export function SyncStrip() {
               Connections
               <ArrowUpRight className="size-3.5" aria-hidden />
             </Link>
-            <span className="text-2xs text-steel">
-              {connected}/{feeds.length || 0} live
-            </span>
+            <span className="text-2xs text-steel">Read-only</span>
           </div>
         </SheetContent>
       </Sheet>

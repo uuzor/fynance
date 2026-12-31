@@ -406,6 +406,20 @@ The decisive line is **Vendor on a cost** and **Receipt on a cost**: neither exi
 | `extracted` | n/a | n/a | vendor, total, date, line items, confidence |
 | link | `AttachableRef` to the Purchase | n/a | `cost_record_id` |
 
+### 6.5 StepFun AI
+
+| Item | Finding |
+|---|---|
+| API shape | OpenAI-compatible `POST https://api.stepfun.ai/v1/chat/completions` [Confirmed] |
+| Auth | `Authorization: Bearer <STEPFUN_API_KEY>` [Confirmed] |
+| Models used | `step-3.7-flash` for vision and text; `step-5` is available when higher-quality OCR is worth the cost [Confirmed] |
+| Vision input | `image_url` content part, base64 data URL, JPG/PNG/WebP/static GIF; `detail: "high"` for receipts [Confirmed] |
+| Structured output | `response_format: { type: "json_schema", json_schema: { name, strict: true, schema } }` [Confirmed] |
+| Limits | Keep the longest image side under 4096px and combined images under 20MB [Confirmed] |
+| Pricing | `step-3.7-flash` $0.20 / 1M input, $1.15 / 1M output [Confirmed] |
+
+`CaptureInterpreter` and `JobClassifier` validate the returned JSON again. A schema constraint is not a factual guarantee; reject invented job ids and impossible totals.
+
 ---
 
 ## 7. Verification checklist

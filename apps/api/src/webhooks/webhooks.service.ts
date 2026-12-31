@@ -1,6 +1,6 @@
 import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { requireEnv } from '../config/env.js';
-import { DbService } from '../db/db.service.js';
+import { ConvexService } from '../db/convex.service.js';
 import { SyncService } from '../sync/sync.service.js';
 import {
   dedupeKey,
@@ -19,7 +19,7 @@ export class WebhooksService {
   private readonly logger = new Logger(WebhooksService.name);
 
   constructor(
-    private readonly db: DbService,
+    private readonly convex: ConvexService,
     private readonly sync: SyncService,
   ) {}
 
@@ -42,32 +42,20 @@ export class WebhooksService {
       return { status: 'ignored' };
     }
 
-    const key = dedupeKey(event);
-    const inserted = await this.db.withOrg(connection.orgId, async (client) => {
-      const result = await client.query<{ id: string }>(
-        `insert into webhook_event
-           (org_id, connection_id, provider, topic, external_item_id, occurred_at, dedupe_key,
-            signature_valid, payload, status)
-         values ($1, $2, 'jobber', $3, $4, $5, $6, true, $7, 'queued')
-         on conflict (provider, dedupe_key) do nothing
-         returning id`,
-        [
-          connection.orgId,
-          connection.connectionId,
-          event.topic,
-          event.itemId,
-          event.occurredAt,
-          key,
-          JSON.stringify(event),
-        ],
-      );
-      return result.rows[0]?.id ?? null;
+    const eventId = await this.convex.mutation<string | null>('webhooks:receive', {
+      orgId: connection.orgId,
+      connectionId: connection.connectionId,
+      provider: 'jobber',
+      topic: event.topic,
+      externalItemId: event.itemId,
+      occurredAt: event.occurredAt,
+      dedupeKey: dedupeKey(event),
+      payload: event,
     });
+    if (!eventId) return { status: 'duplicate' };
 
-    if (!inserted) return { status: 'duplicate' };
-
-    void this.process(connection.orgId, connection.connectionId, inserted, event.topic);
-    return { status: 'queued', eventId: inserted };
+    void this.process(connection.orgId, connection.connectionId, eventId, event.topic);
+    return { status: 'queued', eventId };
   }
 
   private async process(
@@ -79,36 +67,37 @@ export class WebhooksService {
     const resource = resourceForTopic(topic);
     try {
       if (resource === 'disconnect') {
-        await this.db.withOrg(orgId, async (client) => {
-          await client.query(
-            `update connection set status = 'revoked', updated_at = now() where id = $1`,
-            [connectionId],
-          );
-          await client.query('delete from connection_credential where connection_id = $1', [
-            connectionId,
-          ]);
+        await this.convex.mutation('connections:setStatus', {
+          orgId,
+          connectionId,
+          status: 'revoked',
+          deleteCredential: true,
         });
       } else if (resource !== 'ignored') {
         await this.sync.sync(orgId, connectionId, resource, 'webhook');
       }
 
-      await this.db.withOrg(orgId, async (client) => {
-        await client.query(
-          `update webhook_event set status = 'processed', processed_at = now() where id = $1`,
-          [eventId],
-        );
+      await this.convex.mutation('webhooks:finish', {
+        orgId,
+        eventId,
+        status: 'processed',
+        error: null,
       });
     } catch (error) {
       const message = (error as Error).message;
       this.logger.error(`webhook ${eventId} (${topic}) failed: ${message}`);
-      await this.db.withOrg(orgId, async (client) => {
-        await client.query(
-          `update webhook_event
-              set status = 'failed', attempts = attempts + 1, last_error = $2
-            where id = $1`,
-          [eventId, message],
-        );
-      });
+      await this.convex
+        .mutation('webhooks:finish', {
+          orgId,
+          eventId,
+          status: 'failed',
+          error: message,
+        })
+        .catch((finishError: unknown) => {
+          this.logger.error(
+            `could not record failed webhook ${eventId}: ${(finishError as Error).message}`,
+          );
+        });
     }
   }
 
@@ -116,16 +105,9 @@ export class WebhooksService {
     accountId: string | null,
   ): Promise<{ orgId: string; connectionId: string } | null> {
     if (!accountId) return null;
-    return this.db.withWebhookIntake(async (client) => {
-      const result = await client.query<{ id: string; org_id: string }>(
-        `select id, org_id
-           from connection
-          where provider = 'jobber' and external_account_id = $1 and status = 'active'
-          limit 1`,
-        [accountId],
-      );
-      const row = result.rows[0];
-      return row ? { orgId: row.org_id, connectionId: row.id } : null;
-    });
+    return await this.convex.query<{ orgId: string; connectionId: string } | null>(
+      'webhooks:resolveConnection',
+      { provider: 'jobber', externalAccountId: accountId },
+    );
   }
 }

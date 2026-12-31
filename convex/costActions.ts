@@ -308,6 +308,7 @@ export const rejectDuplicate = mutation({
         cost_record_id: args.duplicateCostRecordId,
         job_id: args.jobId,
         amount_cents: amountCents,
+        source: 'manual',
         created_by: actorId,
         created_at: nowIso(),
       });

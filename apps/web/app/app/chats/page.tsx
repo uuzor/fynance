@@ -1,12 +1,19 @@
-import type { Metadata } from "next";
-import { ChatsView } from "@/components/chats/chats-view";
+import type { Metadata } from 'next'
+import { redirect } from 'next/navigation'
+import { THREADS } from '@/lib/data'
+import { ChatsView } from '@/components/chats/chats-view'
 
 export const metadata: Metadata = {
-  title: "Chats · JobOS",
-  description:
-    "SMS and WhatsApp threads with parse cards under every inbound message.",
-};
+  title: 'Chats · JobOS',
+  description: 'SMS and WhatsApp threads with parse cards under every inbound message.',
+}
 
-export default function Page() {
-  return <ChatsView />;
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ thread?: string }>
+}) {
+  const { thread } = await searchParams
+  if (thread && THREADS.some((t) => t.id === thread)) redirect(`/app/chats/${thread}`)
+  return <ChatsView />
 }

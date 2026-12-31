@@ -1,4 +1,5 @@
 import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthService, AuthenticatedSession } from '../auth/auth.service.js';
 import {
@@ -17,6 +18,7 @@ function session(role: AuthenticatedSession['activeOrg']['role']): Authenticated
     user: { id: 'user-1', email: 'gabe@gmoutdoor.test', name: 'Gabe Mercer' },
     activeOrg: { id: ORG, name: 'G&M Outdoor', role },
     orgs: [{ id: ORG, name: 'G&M Outdoor', role }],
+    onboardingCompleted: true,
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
     lastSeenAt: new Date().toISOString(),
   };

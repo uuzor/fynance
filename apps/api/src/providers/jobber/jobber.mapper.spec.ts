@@ -105,7 +105,19 @@ describe('mapJob', () => {
       updatedAt: '2026-07-16T18:00:00Z',
       client: { id: 'c1', companyName: 'Johnson' },
       property: { id: 'p1', address: { city: 'Austin' } },
-      visits: { edges: [{ node: { id: 'v1', startAt: '2026-07-16T08:00:00Z' } }] },
+      visits: {
+        edges: [
+          {
+            node: {
+              id: 'v1',
+              startAt: '2026-07-16T08:00:00Z',
+              assignedUsers: {
+                edges: [{ node: { id: 'u1', name: { full: 'Ann Lee' } } }],
+              },
+            },
+          },
+        ],
+      },
     });
 
     expect(mapped.status).toBe('in_progress');
@@ -115,7 +127,13 @@ describe('mapJob', () => {
     expect(mapped.invoicedTotalCents).toBe(50000);
     expect(mapped.client).toEqual({ externalId: 'c1', displayName: 'Johnson' });
     expect(mapped.visits).toEqual([
-      { externalId: 'v1', startAt: '2026-07-16T08:00:00Z', endAt: null, status: null },
+      {
+        externalId: 'v1',
+        startAt: '2026-07-16T08:00:00Z',
+        endAt: null,
+        status: null,
+        assignedWorkers: [{ externalId: 'u1', displayName: 'Ann Lee' }],
+      },
     ]);
     expect(mapped.estimateLines).toBeNull();
   });

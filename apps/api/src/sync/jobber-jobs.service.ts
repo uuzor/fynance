@@ -20,6 +20,7 @@ export interface JobImportStats {
   skipped: number;
   pages: number;
   cost: number;
+  truncated: boolean;
 }
 
 interface ApplyBatchResult {
@@ -54,6 +55,7 @@ export class JobberJobSyncService {
       skipped: 0,
       pages: 0,
       cost: 0,
+      truncated: false,
     };
     const runId = await this.convex.mutation<string>('sync:startRun', {
       orgId,
@@ -95,14 +97,17 @@ export class JobberJobSyncService {
         if (!result.data.jobs.pageInfo?.hasNextPage) break;
         after = result.data.jobs.pageInfo.endCursor;
         if (!after) break;
+        if (page === MAX_PAGES - 1) stats.truncated = true;
       }
 
       await this.convex.mutation('sync:finishRun', {
         orgId,
         runId,
-        status: 'succeeded',
+        status: stats.truncated ? 'partial' : 'succeeded',
         stats,
-        error: null,
+        error: stats.truncated
+          ? `stopped after ${MAX_PAGES} pages; more jobs remain`
+          : null,
       });
       await this.convex
         .mutation('connections:touchSynced', { orgId, connectionId })

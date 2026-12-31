@@ -23,7 +23,6 @@ flowchart LR
   B[Browser] --> W[Next.js web app]
   W -->|/api proxy| A[NestJS API]
   A --> C[(Convex)]
-  A --> P[(PostgreSQL)]
   A --> J[Jobber]
   A --> Q[QuickBooks Online]
   A --> T[Twilio / WhatsApp]
@@ -48,8 +47,7 @@ Dependencies are managed with npm workspaces from the repository root.
 | `docs/architecture.md` | Database and backend model, flows, decisions |
 | `docs/deployment.md` | Unkey Compute + Convex production setup |
 | `task.md` | Frontend integration plan and phase status |
-| `db/schema.sql` | Canonical PostgreSQL schema |
-| `db/tests/` | Schema invariants and tenant isolation checks |
+| `convex/schema.ts` | Canonical Convex schema |
 
 ## Requirements
 
@@ -77,13 +75,10 @@ Run one app at a time with `npm run dev:web` or `npm run dev:api`.
 | `npm run dev` | Run the API and web apps in watch mode |
 | `npm run build` | Build both apps |
 | `npm run start:api` / `npm run start:web` | Run the production builds |
-| `npm run lint` | Lint both apps |
-| `npm run test` | Run tests (API) |
-| `npm run db:up` / `db:down` | Start or stop the local Postgres container |
-| `npm run db:migrate` | Apply `db/schema.sql` then `db/roles.sql` |
-| `npm run db:test` | Run the invariant and RLS checks |
-| `npm run db:seed` | Load the G&M Outdoor demo tenant |
-| `npm run db:reset` | Drop the volume, restart and migrate |
+| `npm run lint` | Lint the API (the cloned web app has no lint script) |
+| `npm run test` | Run the offline API suite |
+| `npm run test:integration --workspace api` | Run the live StepFun protocol and capture tests |
+| `npm run convex` | Run the Convex dev watcher |
 
 ## Environment variables
 
@@ -93,18 +88,35 @@ Copy the examples before you change defaults:
 cp apps/api/.env.example apps/api/.env
 ```
 
-- `apps/api`: `PORT` (default `3001`), `CORS_ORIGIN` (comma-separated origins, default `http://localhost:3000`), `DATABASE_URL`, and the `TWILIO_*` / `WHATSAPP_*` settings for receipt capture. See `apps/api/.env.example`.
-- `apps/web`: `API_PROXY_TARGET` is the server-side `/api` rewrite target (default `http://localhost:3001`). `NEXT_PUBLIC_API_URL` is optional and only needed when the browser calls a separate API origin directly. Sessions use the HttpOnly `fynance_session` cookie; `NEXT_PUBLIC_ORG_ID` is no longer sent by the browser.
+- `apps/api`: `PORT` (default `3001`), `CORS_ORIGIN` (comma-separated origins, default `http://localhost:3000`), `CONVEX_URL`, the `TWILIO_*` / `WHATSAPP_*` settings for receipt capture, and `STEPFUN_API_KEY` for receipt extraction and job classification. See `apps/api/.env.example`.
+- `apps/web`: the cloned `jobos-ux-spec` demo. Auth, onboarding and demo data use browser localStorage (`lib/account.ts`, `lib/data.ts`); no API calls are wired yet. `API_PROXY_TARGET` is retained as the server-side `/api` rewrite target (default `http://localhost:3001`) for future integration.
 
 The API serves every route under the `/api` prefix and enables CORS for `CORS_ORIGIN`
 with credentials so the browser session cookie is sent.
 
+### Live AI integration tests
+
+`npm test` skips the StepFun live suite. Run it explicitly when you want real provider calls:
+
+```bash
+STEPFUN_LIVE_TESTS=1 npm run test:integration --workspace api
+```
+
+The suite loads `apps/api/.env`, makes paid StepFun calls and checks:
+
+- the OpenAI-compatible `/chat/completions` request with strict `json_schema`;
+- live text receipt extraction;
+- live vision extraction of `apps/api/test/fixtures/ace-hardware-receipt.jpg`;
+- live job classification restricted to supplied candidate ids.
+
+Use a key with provider access and expect the run to take about 25–30 seconds.
+
 ## Sign in
 
-Sessions are opaque random tokens stored as SHA-256 hashes in `auth_session`; the
+The API supports real sessions even though the cloned web demo does not call them yet. Sessions are opaque random tokens stored as SHA-256 hashes in `auth_session`; the
 browser keeps the token in the HttpOnly `fynance_session` cookie. Every product
-route resolves the active org and role from that session, and row level security
-still scopes the SQL. Seeded demo accounts (password `demo1234`):
+route resolves the active org and role from that session, and Convex scopes each
+query to the org. Seeded demo accounts (password `demo1234`):
 
 | Email | Role | Orgs |
 | --- | --- | --- |
@@ -207,39 +219,19 @@ curl -b /tmp/fynance.jar "http://localhost:3001/api/exports/month?month=2026-12&
 `POST /api/jobs/:id/close` follows `org_settings.batch_mode`: `manual` only closes
 the job, `auto_on_close` also creates and processes that job's batch.
 
-## Database
+## Data store
 
-The schema lives in `db/`. A local PostgreSQL 17 runs in Docker:
+Convex is the only runtime store. `convex/schema.ts` is the schema, `convex/seed.ts`
+rebuilds the G&M Outdoor demo org, and the Nest API reaches Convex through
+`CONVEX_URL`.
 
 ```bash
-npm run db:up       # start postgres:17 on localhost:5432
-npm run db:migrate  # schema.sql, then roles.sql
-npm run db:test     # invariants and RLS; both roll back
-npm run db:seed     # G&M Outdoor demo tenant, re-runnable
+npx convex dev --once   # typecheck and push functions to the dev deployment
+npx convex run seed:run    # load the demo tenant
 ```
-
-`npm run db:reset` drops the volume and starts clean. The seed rebuilds the
-demo org from scratch, so re-run it after exercising a write action. It also
-copies the receipt images into `apps/api/.data/attachments` under their sha256
-names.
 
 The demo org id is `f1a2b3c4-0000-4000-8000-000000000001`; sign in as one of the
-demo users above to select it. The API connects as `tradeledger_app`:
-
-```bash
-DATABASE_URL=postgres://tradeledger_app:change-me@localhost:5432/tradeledger
-```
-
-Manual psql against the same database:
-
-```bash
-psql -d tradeledger -f db/schema.sql
-psql -d tradeledger -f db/roles.sql
-psql -v ON_ERROR_STOP=1 -d tradeledger -f db/tests/invariants.sql
-psql -v ON_ERROR_STOP=1 -d tradeledger -f db/tests/rls.sql
-```
-
-Both test scripts run inside a transaction and roll back.
+demo users above to select it. Re-run the seed after exercising a write action.
 
 ## Receipt capture by text
 

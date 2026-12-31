@@ -1,6 +1,8 @@
 # Architecture: database and backend model
 
-Design for the cost capture and reconciliation layer described in `idea.md`. Provider findings are in `docs/integrations.md`; the executable schema is `db/schema.sql`.
+Design for the cost capture and reconciliation layer described in `idea.md`. Provider findings are in `docs/integrations.md`; the executable schema is `convex/schema.ts`.
+
+> **Migration note:** the runtime store is Convex. The PostgreSQL, RLS and SQL sections below document the original design and remain useful for domain semantics, but `convex/` is the source of truth.
 
 ---
 
@@ -24,7 +26,7 @@ Four findings shape everything below.
                                             ▼
             ┌───────────────────────────┐
  PWA ──────▶│   Workers (BullMQ)        │
- Review UI ◀│   fetch, normalize,       │───▶ PostgreSQL (RLS) + S3 + Redis
+ Review UI ◀│   fetch, normalize,       │───▶ Convex + object storage
             │   extract, match, alert,  │
             │   write-back              │
             └───────────────────────────┘
@@ -34,16 +36,14 @@ Read path and write path are separate. Everything entering the system lands in a
 
 ## 3. Database model
 
-`db/schema.sql` is the source of truth. Apply with:
+`convex/schema.ts` is the source of truth. Apply local changes with:
 
 ```bash
-psql -d tradeledger -f db/schema.sql
-psql -d tradeledger -f db/roles.sql
-psql -d tradeledger -f db/tests/invariants.sql
-psql -d tradeledger -f db/tests/rls.sql
+npx convex dev --once
+npx convex run seed:run
 ```
 
-Both test scripts run in a transaction and roll back, so they are safe against a scratch database.
+The tables and relationships below keep the original names; `convex/lib.ts` holds the shared org-scoped helpers.
 
 ### 3.1 Grouping
 
@@ -144,7 +144,8 @@ apps/api/src
 ├── matching/        candidate generation, scoring, duplicate detection,
 │                    ingest sweep                                           [implemented: rules-v1]
 ├── alerts/          five-rule evaluation, lifecycle, evidence, dedupe       [implemented]
-├── extraction/      ReceiptExtractor interface, no-op default               [implemented: stub]
+├── extraction/      ReceiptExtractor fallback contract                     [implemented: fallback]
+├── ai/              StepFun client, capture interpreter, job classifier    [implemented: step-3.7-flash]
 ├── core/            config, logger, telemetry, clock
 ├── tenancy/         org context, RLS session variable, guards
 ├── connections/     OAuth flows, token vault, connection lifecycle, APP_DISCONNECT
@@ -333,7 +334,9 @@ Deterministic scoring first. The decision log is the training set for whatever r
 
 Cap at 50 candidates, ordered by date distance.
 
-Implemented in `apps/api/src/matching`: `rules-v1` computes `date_fit`, `crew_fit`, `amount_fit` and a vendor-versus-title token overlap standing in for `category_fit`; `geo_fit` and `prior` are neutral constants until locations and decision history exist. Scores and signals are persisted to `match_candidate` so a later model can be compared offline.
+Implemented in `apps/api/src/matching`: `rules-v1` computes `date_fit`, `crew_fit`, `amount_fit` and a text-versus-job/estimate-line token overlap standing in for `category_fit`; `geo_fit` and `prior` are neutral constants until locations and decision history exist. Scores and signals are persisted to `match_candidate` so a later model can be compared offline.
+
+When StepFun is configured, the rules matcher shortlists up to 20 jobs with compact customer, property, visit and estimate context, then `JobClassifier` reranks only those candidates. The model receives the extracted facts and candidate ids; it cannot invent a job id. Results are persisted as `match_candidate` rows with `model_version = 'llm:<model>'` and `signals` carrying confidence, reason and evidence. If the model is unavailable, returns invalid JSON or times out, the channel falls back to `rules-v1`.
 
 **Signals**, each normalised to `[0, 1]`:
 
@@ -374,7 +377,7 @@ Implemented in `apps/api/src/matching`: `rules-v1` computes `date_fit`, `crew_fi
 | `batch_mode` | Whether the QuickBooks batch is sent manually or on close |
 | `default_channel`, `sms_enabled`, `whatsapp_enabled` | Where nudges travel; the default must stay enabled |
 
-The settings screen is `apps/web/app/app/settings`, a client component over `apps/web/lib/api.ts`. It reads the active org from the session and is read-only for non-owner roles; `PATCH /api/settings` requires the `owner` role.
+The cloned `apps/web` demo does not include a settings screen. The API still exposes `GET`/`PATCH /api/settings`; `PATCH` requires the `owner` role.
 
 ### 4.9 Variance and alerts
 
@@ -457,7 +460,7 @@ Details that matter:
 - **Idempotency.** `channel_message (channel, external_id)` is unique, so a provider retry returns before any work happens. Media adds a second key, `capture:sha256:<hash>` on `cost_record`.
 - **Unknown sender.** Resolved against `worker.phone_e164`. An unknown number gets one canned reply and writes nothing.
 - **Sender lookup is the one cross-tenant read.** A webhook carries a phone number and nothing else. `DbService.withChannelLookup` sets `app.channel_lookup` for a single transaction and a narrow SELECT policy on `worker` permits it. It grants no writes and no access to any other table.
-- **Extraction is a stub on purpose.** `NoopReceiptExtractor` returns null, so the worker is asked for the total. The channel is useful on day one and no number is invented. Voice notes get "send the total as text" until a transcriber is wired in.
+- **Extraction is StepFun-backed.** `CaptureInterpreter` sends the image or text to the OpenAI-compatible StepFun endpoint with a strict JSON schema and `step-3.7-flash` by default. It returns null when the total is unreadable, so the worker is asked for the total; it never invents one. `NoopReceiptExtractor` remains the fallback when `STEPFUN_API_KEY` is absent. Voice notes still get "send the total as text" until a transcriber is wired in.
 - **Reply inside the service window.** Twilio has no window. WhatsApp allows free-form replies for 24 hours after the worker's last message and needs a pre-approved template after that, so every reply here answers an inbound message.
 - **Media storage.** `AttachmentStore` writes to a local directory keyed by sha256. S3 with a private bucket replaces it without changing the interface.
 - **No queue yet.** The webhook processes inline; with the stub extractor that is one media download. When BullMQ lands, the handler persists `channel_message`, returns 200, and a worker does the rest.
@@ -581,12 +584,12 @@ Structured logs carry `org_id`, `connection_id`, `request_id` and the queue job 
 
 ### 4.15 Pipeline map and determinism
 
-There is no Mastra dependency, agent runtime, workflow directory or tool registry in this repository. The pipelines are ordinary NestJS services, which is deliberate: provider data, money and matching decisions stay in typed code and SQL. The only model-shaped seam is `ReceiptExtractor`; its default binding returns `null` rather than inventing a total.
+There is no Mastra dependency, agent runtime, workflow directory or tool registry in this repository. The pipelines are ordinary NestJS services, which is deliberate: provider data, money and matching decisions stay in typed code and SQL. The model-shaped seams are `CaptureInterpreter` and `JobClassifier`, both behind an `AiClient`; every model response is schema-validated and falls back to the deterministic path. The legacy `ReceiptExtractor` binding returns `null` rather than inventing a total.
 
 | Pipeline | Entry point | Order | Main tools |
 | --- | --- | --- | --- |
 | Jobber pull | `POST /api/connections/:id/sync`, `POST /api/connections/:id/sync/:resource`, Jobber webhook | verify -> inbox row -> sequential pages -> upsert jobs/expenses/timesheets -> `CostIngestService.sweep` after expenses -> `AlertsService.evaluate` | `JobberClient`, `jobber.mapper`, `SyncService`, `CostIngestService`, `AlertsService` |
-| Receipt capture | `/api/webhooks/twilio/sms`, `/api/webhooks/whatsapp` | verify -> dedupe inbound `externalId` -> pending amount/job state -> fetch media -> sha256 store -> extract -> create cost -> duplicates -> matching -> ask/confirm -> alerts | `MessageChannel`, `AttachmentStore`, `ReceiptExtractor`, `DuplicatesService`, `MatchingService`, `AlertsService` |
+| Receipt capture | `/api/webhooks/twilio/sms`, `/api/webhooks/whatsapp` | verify -> dedupe inbound `externalId` -> pending amount/job state -> fetch media -> sha256 store -> extract -> create cost -> duplicates -> rules shortlist -> LLM rerank -> ask/confirm -> alerts | `MessageChannel`, `AttachmentStore`, `CaptureInterpreter`, `JobClassifier`, `DuplicatesService`, `MatchingService`, `AlertsService` |
 | Cost decision | `/api/cost-records/:id/*`, `/api/time-entries/:id/*` | validate -> write row and audit -> rematch corrected cost -> refresh alerts | `CostActionsService`, `CostsService`, `CostIngestService`, `AlertsService` |
 | Alert sweep | `POST /api/alerts/evaluate`, sync and capture hooks | read `org_settings` -> evaluate five rules -> upsert by stable dedupe key -> resolve rules that stopped matching | `AlertsService`, `job_cost_summary`, `org_settings` |
 
@@ -603,7 +606,7 @@ Residual nondeterminism:
 - Provider page order, network timing and retry backoff affect when rows arrive, not what a row contains.
 - Concurrent syncs and webhooks are not serialised. Row upserts are idempotent, but `sync_run` can show overlapping runs and post-ingest sweeps can interleave.
 - `today()` uses UTC, which is a product decision to revisit when org time zones exist.
-- Replacing `NoopReceiptExtractor` with a model would introduce model variance; keep normalisation, duplicate detection and matching downstream of it deterministic.
+- `CaptureInterpreter` and `JobClassifier` introduce model variance. Keep money normalisation, duplicate detection and the rules fallback deterministic; validate every model field and reject job ids that were not in the supplied candidate set.
 
 ## 5. Decisions and trade-offs
 

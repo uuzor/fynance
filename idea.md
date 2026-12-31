@@ -105,7 +105,7 @@ Integration layer (per provider adapter)                  │
 | alert | org_id, job_id, type, severity, state |
 | audit_log | actor, action, before/after |
 
-Implemented model: see `docs/architecture.md` and `db/schema.sql`. Three refinements from API research. Cost to job is a `cost_allocation` row (one for a normal confirm, several for a split) instead of `cost_record.job_id`. Labour stays in `time_entry` because a timesheet and a receipt do not share fields. Jobber's `Expense` has no vendor, category or receipt field, so vendor and evidence are ours and QuickBooks is the write target.
+Implemented model: see `docs/architecture.md` and `convex/schema.ts`. Three refinements from API research. Cost to job is a `cost_allocation` row (one for a normal confirm, several for a split) instead of `cost_record.job_id`. Labour stays in `time_entry` because a timesheet and a receipt do not share fields. Jobber's `Expense` has no vendor, category or receipt field, so vendor and evidence are ours and QuickBooks is the write target.
 
 The same real expense can arrive twice, as a Jobber expense and as the QuickBooks purchase or the captured receipt. A `cost_record_link` row pairs them and the weaker row becomes `superseded`, so job cost counts the money once while both records stay auditable. Labour needs a rate neither provider supplies, so it resolves per time entry, then per worker, then per org default.
 

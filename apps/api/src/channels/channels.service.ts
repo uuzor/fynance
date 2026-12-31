@@ -7,6 +7,9 @@ import {
   Optional,
 } from '@nestjs/common';
 import { AlertsService } from '../alerts/alerts.service.js';
+import { CaptureInterpreter } from '../ai/capture-interpreter.js';
+import { JobClassifier } from '../ai/job-classifier.js';
+import type { CaptureFacts } from '../ai/ai.types.js';
 import { ConvexService } from '../db/convex.service.js';
 import { requestActorId } from '../tenancy/actor.js';
 import {
@@ -50,6 +53,7 @@ interface PendingRow {
   cost_record_id: string;
   state: 'awaiting_amount' | 'awaiting_job';
   candidates: ProposedJob[];
+  model_version: string | null;
   phone: string;
   channel: ChannelKind;
 }
@@ -59,6 +63,9 @@ interface CostRow {
   amount_cents: string;
   currency: string;
   vendor_name_raw: string | null;
+  description: string | null;
+  incurred_on: string;
+  raw: unknown;
 }
 
 interface RouteResult {
@@ -67,6 +74,12 @@ interface RouteResult {
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+function asCaptureFacts(value: unknown): CaptureFacts | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as CaptureFacts)
+    : null;
+}
 
 @Injectable()
 export class ChannelsService {
@@ -81,6 +94,8 @@ export class ChannelsService {
     private readonly store: AttachmentStore,
     @Inject(RECEIPT_EXTRACTOR) private readonly extractor: ReceiptExtractor,
     @Optional() private readonly alerts?: AlertsService,
+    @Optional() private readonly interpreter?: CaptureInterpreter,
+    @Optional() private readonly classifier?: JobClassifier,
   ) {}
 
   channelFor(kind: ChannelKind): MessageChannel {
@@ -313,6 +328,7 @@ export class ChannelsService {
           pending,
           parsed.cents,
           parsed.remainder,
+          text,
         );
       }
     }
@@ -335,7 +351,69 @@ export class ChannelsService {
       return this.handleMedia(worker, message, phone);
     }
 
+    return this.handleText(worker, message, phone);
+  }
+
+  private async handleText(
+    worker: WorkerContext,
+    message: InboundMessage,
+    phone: string,
+  ): Promise<RouteResult> {
+    const text = message.body.trim();
     const parsed = parseAmount(text);
+    const facts = this.interpreter?.configured
+      ? await this.interpreter.interpret({ text })
+      : null;
+
+    if (facts) {
+      if (facts.intent === 'question' || facts.intent === 'job_update') {
+        return {
+          reply:
+            'Send a receipt photo, or the amount and vendor as text. Example: "480 home depot".',
+        };
+      }
+      if (facts.amountCents !== null) {
+        return this.createFromText(
+          worker,
+          message,
+          facts.amountCents,
+          facts.vendorName ?? vendorHint(facts.sourceText ?? text) ?? '',
+          phone,
+          facts,
+        );
+      }
+      if (parsed) {
+        return this.createFromText(
+          worker,
+          message,
+          parsed.cents,
+          parsed.remainder,
+          phone,
+          facts,
+        );
+      }
+      if (facts.intent === 'receipt') {
+        const costRecordId = await this.createCostRecord(worker, {
+          amountCents: 0,
+          vendor: facts.vendorName,
+          description: facts.description ?? message.body.slice(0, 200),
+          incurredOn: facts.incurredOn ?? today(),
+          ingestKey: `capture:text:${message.externalId}`,
+          raw: facts,
+        });
+        await this.savePending(
+          worker,
+          message.channel,
+          phone,
+          costRecordId,
+          'awaiting_amount',
+          [],
+          'rules-v1',
+        );
+        return { reply: composeNeedAmount(), costRecordId };
+      }
+    }
+
     if (parsed) {
       return this.createFromText(
         worker,
@@ -343,6 +421,7 @@ export class ChannelsService {
         parsed.cents,
         parsed.remainder,
         phone,
+        facts,
       );
     }
 
@@ -386,18 +465,26 @@ export class ChannelsService {
       return { reply: composeVoiceUnsupported() };
     }
 
-    const extraction = await this.extractor.extract({
-      bytes: fetched.bytes,
-      contentType,
-    });
+    const facts = this.interpreter?.configured
+      ? await this.interpreter.interpret({
+          text: message.body,
+          bytes: fetched.bytes,
+          contentType,
+        })
+      : null;
+    const fallback = facts
+      ? null
+      : await this.extractor.extract({ bytes: fetched.bytes, contentType });
+    const extraction = facts ?? fallback;
 
-    const amountCents = extraction?.totalCents ?? 0;
+    const amountCents = facts?.amountCents ?? fallback?.totalCents ?? 0;
     const costRecordId = await this.createCostRecord(worker, {
       amountCents,
-      vendor: extraction?.vendorName ?? null,
-      description: 'Receipt photo',
-      incurredOn: extraction?.incurredOn ?? today(),
+      vendor: facts?.vendorName ?? fallback?.vendorName ?? null,
+      description: facts?.description ?? 'Receipt photo',
+      incurredOn: facts?.incurredOn ?? fallback?.incurredOn ?? today(),
       ingestKey: `capture:sha256:${stored.sha256}`,
+      raw: extraction,
     });
 
     const attachmentId = await this.convex.mutation<string>(
@@ -431,6 +518,7 @@ export class ChannelsService {
         costRecordId,
         'awaiting_amount',
         [],
+        'rules-v1',
       );
       return { reply: composeNeedAmount(), costRecordId };
     }
@@ -441,6 +529,7 @@ export class ChannelsService {
         costRecordId,
         message.channel,
         phone,
+        facts,
       ),
       costRecordId,
     };
@@ -452,13 +541,16 @@ export class ChannelsService {
     amountCents: number,
     remainder: string,
     phone: string,
+    facts: CaptureFacts | null = null,
   ): Promise<RouteResult> {
+    const effectiveFacts = facts ? { ...facts, amountCents } : null;
     const costRecordId = await this.createCostRecord(worker, {
       amountCents,
-      vendor: vendorHint(remainder),
-      description: message.body.slice(0, 200),
-      incurredOn: today(),
+      vendor: effectiveFacts?.vendorName ?? vendorHint(remainder),
+      description: effectiveFacts?.description ?? message.body.slice(0, 200),
+      incurredOn: effectiveFacts?.incurredOn ?? today(),
       ingestKey: `capture:text:${message.externalId}`,
+      raw: effectiveFacts,
     });
 
     return {
@@ -467,6 +559,7 @@ export class ChannelsService {
         costRecordId,
         message.channel,
         phone,
+        effectiveFacts,
       ),
       costRecordId,
     };
@@ -477,13 +570,34 @@ export class ChannelsService {
     pending: PendingRow,
     amountCents: number,
     remainder: string,
+    text: string,
   ): Promise<RouteResult> {
+    const cost = await this.loadCost(worker.orgId, pending.cost_record_id);
+    const prior = asCaptureFacts(cost?.raw);
+    const interpreted =
+      !prior && this.interpreter?.configured
+        ? await this.interpreter.interpret({ text })
+        : null;
+    const facts = prior
+      ? {
+          ...prior,
+          amountCents,
+          vendorName: prior.vendorName ?? vendorHint(remainder),
+        }
+      : interpreted
+        ? {
+            ...interpreted,
+            amountCents,
+            vendorName: interpreted.vendorName ?? vendorHint(remainder),
+          }
+        : null;
     await this.convex.mutation('channels:completeAmount', {
       orgId: worker.orgId,
       pendingId: pending.id,
       costRecordId: pending.cost_record_id,
       amountCents,
-      vendor: vendorHint(remainder),
+      vendor: facts?.vendorName ?? vendorHint(remainder),
+      facts,
     });
 
     return {
@@ -492,6 +606,7 @@ export class ChannelsService {
         pending.cost_record_id,
         pending.channel,
         pending.phone,
+        facts,
       ),
       costRecordId: pending.cost_record_id,
     };
@@ -502,13 +617,41 @@ export class ChannelsService {
     costRecordId: string,
     channelKind: ChannelKind,
     phone: string,
+    facts: CaptureFacts | null = null,
   ): Promise<string> {
     await this.duplicates.detect(worker.orgId, costRecordId);
-    const candidates = await this.matching.propose(
-      worker.orgId,
-      costRecordId,
-      worker.workerId,
-    );
+    let candidates: ProposedJob[] = [];
+    let modelVersion = 'rules-v1';
+    let classified = false;
+    if (this.classifier?.configured && facts) {
+      const context = await this.matching.candidatesForAi(
+        worker.orgId,
+        costRecordId,
+        worker.workerId,
+      );
+      const result = await this.classifier.classify({
+        facts,
+        candidates: context,
+        workerName: worker.displayName,
+      });
+      if (result) {
+        modelVersion = `llm:${result.model}`;
+        candidates = await this.matching.saveAiCandidates(
+          worker.orgId,
+          costRecordId,
+          modelVersion,
+          result.matches,
+        );
+        classified = candidates.length > 0;
+      }
+    }
+    if (!classified) {
+      candidates = await this.matching.propose(
+        worker.orgId,
+        costRecordId,
+        worker.workerId,
+      );
+    }
     await this.evaluateAlerts(worker.orgId);
     const cost = await this.loadCost(worker.orgId, costRecordId);
     if (!cost) return composeRejected();
@@ -531,6 +674,7 @@ export class ChannelsService {
       costRecordId,
       'awaiting_job',
       candidates,
+      modelVersion,
     );
     return composeQuestion(summary, candidates);
   }
@@ -553,6 +697,7 @@ export class ChannelsService {
       pendingId: pending.id,
       chosenJobId: chosen.jobId,
       candidates: pending.candidates,
+      modelVersion: pending.model_version,
     });
     if (!confirmed) return composeRejected();
     const reply = composeConfirmed(
@@ -575,6 +720,7 @@ export class ChannelsService {
       orgId: worker.orgId,
       pendingId: pending.id,
       candidates: pending.candidates,
+      modelVersion: pending.model_version,
     });
     await this.evaluateAlerts(worker.orgId);
     return composeRejected();
@@ -672,6 +818,7 @@ export class ChannelsService {
     costRecordId: string,
     state: 'awaiting_amount' | 'awaiting_job',
     candidates: ProposedJob[],
+    modelVersion = 'rules-v1',
   ): Promise<void> {
     await this.convex.mutation('channels:savePending', {
       orgId: worker.orgId,
@@ -681,6 +828,7 @@ export class ChannelsService {
       costRecordId,
       state,
       candidates,
+      modelVersion,
     });
   }
 
@@ -715,6 +863,7 @@ export class ChannelsService {
       description: string;
       incurredOn: string;
       ingestKey: string;
+      raw?: unknown;
     },
   ): Promise<string> {
     return await this.convex.mutation<string>('channels:createCostRecord', {
@@ -724,6 +873,7 @@ export class ChannelsService {
       description: input.description,
       incurredOn: input.incurredOn,
       ingestKey: input.ingestKey,
+      raw: input.raw ?? null,
     });
   }
 

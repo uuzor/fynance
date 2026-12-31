@@ -1,10 +1,9 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ArrowUpRight, TriangleAlert, X } from 'lucide-react'
-import { pct, timeAgo, usd } from '@/lib/data'
-import { useJobs } from '@/lib/jobs-store'
+import { JOB_BY_ID, WORKER_BY_ID, pct, timeAgo, usd } from '@/lib/data'
 import { cn } from '@/lib/utils'
 import { useQueue } from '../queue-store'
 import {
@@ -39,14 +38,8 @@ export function ContextPane({
   embedded?: boolean
   onClose?: () => void
 }) {
-  const { openCount } = useQueue()
-  const { findJob, ledger: ledgerFor, ensureJob } = useJobs()
+  const { ledger: getLedger, openCount } = useQueue()
   const [sourcesOpen, setSourcesOpen] = useState(false)
-  const job = jobId ? findJob(jobId) : undefined
-
-  useEffect(() => {
-    if (jobId) void ensureJob(jobId)
-  }, [jobId, ensureJob])
 
   const closeButton = onClose ? (
     <button
@@ -59,7 +52,7 @@ export function ContextPane({
     </button>
   ) : null
 
-  if (!jobId || !job) {
+  if (!jobId || !JOB_BY_ID[jobId]) {
     return (
       <aside className={cn('flex min-h-0 flex-col', className)}>
         {embedded ? null : <PaneHeader left={<Eyebrow>Job context</Eyebrow>} right={closeButton} />}
@@ -78,7 +71,10 @@ export function ContextPane({
     )
   }
 
-  const ledger = ledgerFor(job)
+  const job = JOB_BY_ID[jobId]
+  const ledger = getLedger(jobId)
+  if (!ledger) return null
+
   const asOf = job.asOf
   const v = ledger.variance
   const proj = ledger.projectedVariance
@@ -278,19 +274,11 @@ export function ContextPane({
             </div>
             <ul className="space-y-3.5">
               {crew.map((c) => {
-                const name = c.name ?? c.workerId
-                const initials =
-                  c.initials ??
-                  name
-                    .split(/\s+/)
-                    .filter(Boolean)
-                    .slice(0, 2)
-                    .map((part) => part[0]?.toUpperCase() ?? '')
-                    .join('')
+                const w = WORKER_BY_ID[c.workerId]
                 return (
                   <li key={c.workerId} className="flex items-center gap-2.5">
-                    <Avatar initials={initials} className="size-[28px]" />
-                    <span className="min-w-0 flex-1 truncate text-sm text-chalk">{name}</span>
+                    <Avatar initials={w.initials} className="size-[28px]" />
+                    <span className="min-w-0 flex-1 truncate text-sm text-chalk">{w.name}</span>
                     <span className="num text-sm text-snow">{minutesLabel(c.minutes)}</span>
                     <span className="num w-[92px] shrink-0 text-right text-2xs whitespace-nowrap text-steel">
                       from {c.since}
@@ -326,7 +314,7 @@ export function ContextPane({
 
       <div className="hair-t shrink-0 px-4 py-4">
         <Link
-          href={`/app/jobs/${job.uuid ?? job.id}`}
+          href={`/jobs/${job.id}`}
           className="focus-ring btn-ghost h-[46px] w-full justify-between px-4 text-base"
         >
           Open job dossier · {job.id}

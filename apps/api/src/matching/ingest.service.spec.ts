@@ -20,13 +20,80 @@ describe('CostIngestService', () => {
     const service = new CostIngestService(convex);
 
     await expect(service.process(ORG, COST, 'worker-1')).resolves.toBe(processed);
-    await expect(service.sweep(ORG, 25)).resolves.toBe(swept);
+    await expect(service.sweep(ORG, 25)).resolves.toEqual({
+      ...swept,
+      classified: 0,
+    });
     expect(calls).toEqual([
       {
         path: 'matching:process',
         args: { orgId: ORG, costRecordId: COST, workerId: 'worker-1' },
       },
       { path: 'matching:runSweep', args: { orgId: ORG, limit: 25 } },
+    ]);
+  });
+
+  it('classifies only ambiguous exceptions and records the model', async () => {
+    const saved: Array<{ model: string; matches: unknown[] }> = [];
+    const convex = {
+      query: async (path: string) => {
+        if (path === 'matching:exceptionCosts') return [{ id: COST }];
+        if (path === 'matching:costFacts') {
+          return {
+            intent: 'receipt',
+            amountCents: 48000,
+            vendorName: 'Home Depot',
+            incurredOn: '2026-12-24',
+            currency: 'USD',
+            description: 'Deck materials',
+            lineItems: [],
+            jobHint: null,
+            confidence: 0.6,
+            model: 'provider-import',
+            sourceText: 'Home Depot | Deck materials',
+            workerName: 'Ray',
+            matchMethod: null,
+            status: 'unmatched',
+          };
+        }
+        return null;
+      },
+      mutation: async () => ({}),
+    } as unknown as ConvexService;
+    const matching = {
+      candidatesForAi: async () => [
+        { jobId: 'job-1', rulesScore: 0.6 },
+        { jobId: 'job-2', rulesScore: 0.58 },
+      ],
+      saveAiCandidates: async (
+        _orgId: string,
+        _costId: string,
+        model: string,
+        matches: unknown[],
+      ) => {
+        saved.push({ model, matches });
+        return [];
+      },
+    };
+    const classifier = {
+      configured: true,
+      classify: async () => ({
+        model: 'test-model',
+        matches: [{ jobId: 'job-1', confidence: 0.8, reason: 'deck', evidence: [] }],
+      }),
+    };
+    const service = new CostIngestService(
+      convex,
+      matching as never,
+      classifier as never,
+    );
+
+    await expect(service.classifyExceptions(ORG)).resolves.toBe(1);
+    expect(saved).toEqual([
+      {
+        model: 'llm:test-model',
+        matches: [{ jobId: 'job-1', confidence: 0.8, reason: 'deck', evidence: [] }],
+      },
     ]);
   });
 

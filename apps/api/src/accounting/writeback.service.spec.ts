@@ -1,8 +1,6 @@
-import { ConflictException } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionsService } from '../connections/connections.service.js';
 import type { ConvexService } from '../db/convex.service.js';
-import type { DbService } from '../db/db.service.js';
 import type { QuickBooksClient } from '../providers/quickbooks/quickbooks.client.js';
 import { WritebackService } from './writeback.service.js';
 
@@ -17,61 +15,6 @@ const CONNECTION = {
   capabilities: { expenses: true, expenseWrite: true, receiptAttach: true },
   last_synced_at: null,
 };
-
-function setup(options: {
-  connection?: unknown;
-  context?: Record<string, unknown> | null;
-  live?: boolean;
-  convex?: unknown;
-}) {
-  const original = process.env.QBO_LIVE_ENABLED;
-  if (options.live) process.env.QBO_LIVE_ENABLED = 'true';
-  else delete process.env.QBO_LIVE_ENABLED;
-
-  const queries: Array<{ sql: string; params: unknown[] }> = [];
-  const client = {
-    query: vi.fn(async (sql: string, params: unknown[] = []) => {
-      queries.push({ sql, params });
-      if (sql.includes('select id from outbox')) {
-        return { rows: [{ id: 'outbox-1' }], rowCount: 1 };
-      }
-      if (sql.includes('from outbox o') && sql.includes('left join write_back wb')) {
-        return {
-          rows: options.context ? [options.context] : [],
-          rowCount: options.context ? 1 : 0,
-        };
-      }
-      if (sql.includes('from attachment')) {
-        return { rows: [], rowCount: 0 };
-      }
-      return { rows: [], rowCount: 1 };
-    }),
-  };
-  const db = {
-    withOrg: vi.fn(async (_org: string, callback: (c: typeof client) => Promise<unknown>) =>
-      callback(client),
-    ),
-  };
-  const connections = {
-    findQuickBooksConnection: vi.fn().mockResolvedValue(options.connection ?? null),
-  };
-  const quickbooks = {
-    createPurchase: vi.fn().mockResolvedValue({ Id: 'Q-100', SyncToken: '0' }),
-    uploadAttachable: vi.fn(),
-  };
-  const service = new WritebackService(
-    db as unknown as DbService,
-    connections as unknown as ConnectionsService,
-    quickbooks as unknown as QuickBooksClient,
-    undefined,
-    options.convex as ConvexService | undefined,
-  );
-  const restore = () => {
-    if (original === undefined) delete process.env.QBO_LIVE_ENABLED;
-    else process.env.QBO_LIVE_ENABLED = original;
-  };
-  return { service, db, client, queries, connections, quickbooks, restore };
-}
 
 function outboxContext(overrides: Record<string, unknown> = {}) {
   return {
@@ -107,43 +50,140 @@ function outboxContext(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function setup(options: {
+  connection?: unknown;
+  context?: Record<string, unknown> | null;
+  live?: boolean;
+  batchExecution?: 'live' | 'dry_run';
+  candidates?: unknown[];
+  closeResult?: unknown;
+}) {
+  const original = process.env.QBO_LIVE_ENABLED;
+  if (options.live) process.env.QBO_LIVE_ENABLED = 'true';
+  else delete process.env.QBO_LIVE_ENABLED;
+
+  const queries: Array<{ path: string; args: Record<string, unknown> }> = [];
+  const mutations: Array<{ path: string; args: Record<string, unknown> }> = [];
+  const convex = {
+    query: vi.fn(async (path: string, args: Record<string, unknown> = {}) => {
+      queries.push({ path, args });
+      if (path === 'settings:get') {
+        return { batchExecution: options.batchExecution ?? 'live' };
+      }
+      if (path === 'writeback:liveCandidates') return options.candidates ?? [];
+      if (path === 'writeback:outboxPending') {
+        return options.context ? ['outbox-1'] : [];
+      }
+      if (path === 'writeback:outboxContext') return options.context ?? null;
+      if (path === 'writeback:outboxAttachments') return [];
+      if (path === 'writeback:batchData') return [];
+      throw new Error(`unexpected query ${path}`);
+    }),
+    mutation: vi.fn(async (path: string, args: Record<string, unknown> = {}) => {
+      mutations.push({ path, args });
+      if (path === 'writeback:createDryRunBatch') {
+        return {
+          batchId: 'QBO-2612-DRY1',
+          approved: 1,
+          skipped: 0,
+          items: [
+            {
+              writeBackId: 'wb-1',
+              costRecordId: 'cost-1',
+              status: 'succeeded',
+              externalId: 'DRY-QBO-2612-DRY1-1',
+            },
+          ],
+        };
+      }
+      if (path === 'writeback:approveLiveBatch') {
+        return {
+          batchId: args.batchId,
+          approved: (args.items as unknown[]).length,
+          skipped: 0,
+          items: [],
+        };
+      }
+      if (path === 'writeback:closeJob') {
+        return (
+          options.closeResult ?? {
+            job: {
+              id: 'f1a2b3c4-0000-4000-8000-000000009999',
+              status: 'completed',
+              completedAt: '2026-12-27T10:00:00.000Z',
+            },
+            batchMode: 'manual',
+          }
+        );
+      }
+      if (path === 'writeback:retry') {
+        return { id: args.writeBackId, status: 'approved' };
+      }
+      return true;
+    }),
+  };
+  const connections = {
+    findQuickBooksConnection: vi.fn().mockResolvedValue(options.connection ?? null),
+  };
+  const quickbooks = {
+    createPurchase: vi.fn().mockResolvedValue({ Id: 'Q-100', SyncToken: '0' }),
+    uploadAttachable: vi.fn(),
+  };
+  const service = new WritebackService(
+    convex as unknown as ConvexService,
+    connections as unknown as ConnectionsService,
+    quickbooks as unknown as QuickBooksClient,
+    undefined,
+  );
+  const restore = () => {
+    if (original === undefined) delete process.env.QBO_LIVE_ENABLED;
+    else process.env.QBO_LIVE_ENABLED = original;
+  };
+  return { service, convex, queries, mutations, connections, quickbooks, restore };
+}
+
 afterEach(() => {
   delete process.env.QBO_LIVE_ENABLED;
 });
 
 describe('WritebackService capability gate', () => {
-  it('refuses to approve batches while QBO_LIVE_ENABLED is off', async () => {
-    const { service, db, restore } = setup({ connection: CONNECTION, live: false });
+  it('refuses live batches while QBO_LIVE_ENABLED is off', async () => {
+    const { service, restore } = setup({
+      connection: CONNECTION,
+      live: false,
+      batchExecution: 'live',
+    });
     try {
-      await expect(service.createBatch(ORG)).rejects.toBeInstanceOf(
-        ConflictException,
-      );
-      expect(db.withOrg).not.toHaveBeenCalled();
+      await expect(service.createBatch(ORG)).rejects.toThrow('QBO_LIVE_ENABLED');
     } finally {
       restore();
     }
   });
 
   it('refuses batches when the connection lacks write capability', async () => {
-    const { service, db, restore } = setup({
+    const { service, restore } = setup({
       connection: {
         ...CONNECTION,
         capabilities: { expenses: true, expenseWrite: false, receiptAttach: true },
       },
       live: true,
+      batchExecution: 'live',
     });
     try {
       await expect(service.createBatch(ORG)).rejects.toThrow(
         'expense write capability',
       );
-      expect(db.withOrg).not.toHaveBeenCalled();
     } finally {
       restore();
     }
   });
 
   it('refuses batches when there is no active QuickBooks connection', async () => {
-    const { service, restore } = setup({ connection: null, live: true });
+    const { service, restore } = setup({
+      connection: null,
+      live: true,
+      batchExecution: 'live',
+    });
     try {
       await expect(service.createBatch(ORG)).rejects.toThrow(
         'QuickBooks connection is not active',
@@ -153,27 +193,11 @@ describe('WritebackService capability gate', () => {
     }
   });
 
-  it('creates a dry-run batch without Postgres or a QuickBooks write capability', async () => {
-    const convex = {
-      query: vi.fn().mockResolvedValue({ batchExecution: 'dry_run' }),
-      mutation: vi.fn().mockResolvedValue({
-        batchId: 'QBO-2612-DRY1',
-        approved: 1,
-        skipped: 0,
-        items: [
-          {
-            writeBackId: 'wb-1',
-            costRecordId: 'cost-1',
-            status: 'succeeded',
-            externalId: 'DRY-QBO-2612-DRY1-1',
-          },
-        ],
-      }),
-    };
-    const { service, db, restore } = setup({
+  it('creates a dry-run batch without a QuickBooks write capability', async () => {
+    const { service, queries, mutations, restore } = setup({
       connection: null,
       live: false,
-      convex,
+      batchExecution: 'dry_run',
     });
     try {
       const result = await service.createBatch(ORG);
@@ -183,10 +207,12 @@ describe('WritebackService capability gate', () => {
         approved: 1,
         capability: { live: false },
       });
-      expect(db.withOrg).not.toHaveBeenCalled();
-      expect(convex.mutation).toHaveBeenCalledWith(
-        'writeback:createDryRunBatch',
-        expect.objectContaining({ orgId: ORG, trigger: 'manual' }),
+      expect(queries.some((query) => query.path === 'settings:get')).toBe(true);
+      expect(mutations).toContainEqual(
+        expect.objectContaining({
+          path: 'writeback:createDryRunBatch',
+          args: expect.objectContaining({ orgId: ORG, trigger: 'manual' }),
+        }),
       );
     } finally {
       restore();
@@ -196,7 +222,7 @@ describe('WritebackService capability gate', () => {
 
 describe('WritebackService.processOutbox', () => {
   it('marks queued work needs_manual instead of faking success when live is off', async () => {
-    const { service, quickbooks, queries, restore } = setup({
+    const { service, quickbooks, mutations, restore } = setup({
       connection: CONNECTION,
       context: outboxContext(),
       live: false,
@@ -215,18 +241,22 @@ describe('WritebackService.processOutbox', () => {
         ],
       });
       expect(quickbooks.createPurchase).not.toHaveBeenCalled();
-      expect(queries.some((query) => query.sql.includes("status = $2::writeback_status"))).toBe(
-        true,
+      expect(mutations).toContainEqual(
+        expect.objectContaining({
+          path: 'writeback:markTerminal',
+          args: expect.objectContaining({
+            writeBackId: 'wb-1',
+            status: 'needs_manual',
+          }),
+        }),
       );
-      expect(queries.some((query) => query.sql.includes("update outbox"))).toBe(true);
-      expect(queries.some((query) => query.sql.includes("insert into audit_log"))).toBe(true);
     } finally {
       restore();
     }
   });
 
   it('creates the purchase, marks the outbox dispatched and succeeds', async () => {
-    const { service, quickbooks, queries, restore } = setup({
+    const { service, quickbooks, mutations, restore } = setup({
       connection: CONNECTION,
       context: outboxContext(),
       live: true,
@@ -253,9 +283,9 @@ describe('WritebackService.processOutbox', () => {
       expect(realmId).toBe('realm-9');
       expect(draft.Line).toHaveLength(1);
       expect(requestId).toBe('qbo:purchase.create:cost-1');
-      expect(
-        queries.some((query) => query.sql.includes("status = 'dispatched'")),
-      ).toBe(true);
+      expect(mutations.map((call) => call.path)).toEqual(
+        expect.arrayContaining(['writeback:markSent', 'writeback:markSucceeded']),
+      );
     } finally {
       restore();
     }
@@ -284,79 +314,14 @@ describe('WritebackService.processOutbox', () => {
 describe('WritebackService.closeJob', () => {
   const JOB = 'f1a2b3c4-0000-4000-8000-000000009999';
 
-  function closeSetup(batchMode: 'manual' | 'auto_on_close', live: boolean) {
-    const original = process.env.QBO_LIVE_ENABLED;
-    if (live) process.env.QBO_LIVE_ENABLED = 'true';
-    else delete process.env.QBO_LIVE_ENABLED;
-
-    const queries: Array<{ sql: string; params: unknown[] }> = [];
-    const client = {
-      query: vi.fn(async (sql: string, params: unknown[] = []) => {
-        queries.push({ sql, params });
-        if (sql.includes('from job where id = $1 for update')) {
-          return {
-            rows: [{ id: JOB, status: 'in_progress', completed_at: null }],
-            rowCount: 1,
-          };
-        }
-        if (sql.includes('update job')) {
-          return {
-            rows: [
-              {
-                id: JOB,
-                status: 'completed',
-                completed_at: new Date('2026-12-27T10:00:00Z'),
-              },
-            ],
-            rowCount: 1,
-          };
-        }
-        if (sql.includes('batch_mode')) {
-          return { rows: [{ batch_mode: batchMode }], rowCount: 1 };
-        }
-        return { rows: [], rowCount: 1 };
-      }),
-    };
-    const db = {
-      withOrg: vi.fn(
-        async (_org: string, callback: (c: typeof client) => Promise<unknown>) =>
-          callback(client),
-      ),
-    };
-    const connections = {
-      findQuickBooksConnection: vi.fn().mockResolvedValue(CONNECTION),
-    };
-    const quickbooks = {
-      createPurchase: vi.fn(),
-      uploadAttachable: vi.fn(),
-    };
-    const convex = {
-      query: vi.fn().mockResolvedValue({ batchExecution: 'live' }),
-      mutation: vi.fn().mockResolvedValue({
-        job: {
-          id: JOB,
-          status: 'completed',
-          completedAt: '2026-12-27T10:00:00.000Z',
-        },
-        batchMode,
-      }),
-    };
-    const service = new WritebackService(
-      db as unknown as DbService,
-      connections as unknown as ConnectionsService,
-      quickbooks as unknown as QuickBooksClient,
-      undefined,
-      convex as unknown as ConvexService,
-    );
-    const restore = () => {
-      if (original === undefined) delete process.env.QBO_LIVE_ENABLED;
-      else process.env.QBO_LIVE_ENABLED = original;
-    };
-    return { service, queries, connections, quickbooks, restore };
-  }
-
   it('closes a job without queuing a batch in manual mode', async () => {
-    const { service, queries, connections, restore } = closeSetup('manual', false);
+    const { service, mutations, connections, restore } = setup({
+      live: false,
+      closeResult: {
+        job: { id: JOB, status: 'completed', completedAt: '2026-12-27T10:00:00.000Z' },
+        batchMode: 'manual',
+      },
+    });
     try {
       const result = await service.closeJob(ORG, JOB);
       expect(result).toMatchObject({
@@ -367,17 +332,24 @@ describe('WritebackService.closeJob', () => {
         batchError: null,
       });
       expect(connections.findQuickBooksConnection).not.toHaveBeenCalled();
-      expect(queries.some((query) => query.sql.includes('write_back'))).toBe(false);
+      expect(mutations.some((call) => call.path === 'writeback:approveLiveBatch')).toBe(
+        false,
+      );
     } finally {
       restore();
     }
   });
 
   it('closes the job and reports a batch error when auto-on-close cannot write', async () => {
-    const { service, connections, quickbooks, restore } = closeSetup(
-      'auto_on_close',
-      false,
-    );
+    const { service, connections, quickbooks, restore } = setup({
+      connection: CONNECTION,
+      live: false,
+      batchExecution: 'live',
+      closeResult: {
+        job: { id: JOB, status: 'completed', completedAt: '2026-12-27T10:00:00.000Z' },
+        batchMode: 'auto_on_close',
+      },
+    });
     try {
       const result = await service.closeJob(ORG, JOB);
       expect(result.batchMode).toBe('auto_on_close');

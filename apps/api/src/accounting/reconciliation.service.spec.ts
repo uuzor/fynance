@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionsService } from '../connections/connections.service.js';
-import type { DbService } from '../db/db.service.js';
+import type { ConvexService } from '../db/convex.service.js';
 import { QuickBooksReconciliationService } from './reconciliation.service.js';
 
 function buildService(connection: Record<string, unknown> | null) {
@@ -11,84 +11,81 @@ function buildService(connection: Record<string, unknown> | null) {
   };
   const quickbooks = { listPurchasesPage: vi.fn(), listAttachablesPage: vi.fn() };
   const attachments = { put: vi.fn() };
-  const client = {
-    query: vi.fn(async (sql: string) => {
-      if (sql.includes('select cr.id, cr.source_external_id')) {
+  const convex = {
+    query: vi.fn(async (path: string) => {
+      if (path === 'reconciliation:report') {
         return {
-          rows: [
+          generatedAt: '2026-12-27T00:00:00.000Z',
+          summary: {
+            purchases: 2,
+            matchedToJob: 1,
+            unmatched: 1,
+            missingReceipts: 1,
+            vendors: 2,
+            vendorLinked: 1,
+          },
+          lastSync: {
+            resource: 'purchases',
+            status: 'succeeded',
+            startedAt: '2026-12-27T00:00:00.000Z',
+            finishedAt: '2026-12-27T00:00:01.000Z',
+            stats: { fetched: 2, applied: 2 },
+            error: null,
+          },
+          items: [
             {
               id: 'c1',
-              source_external_id: 'QBO-1',
-              amount_cents: 12500,
-              allocated_cents: 12500,
-              incurred_on: '2026-12-04',
+              externalId: 'QBO-1',
+              amountCents: 12500,
+              allocatedCents: 12500,
+              incurredOn: '2026-12-04',
               status: 'matched',
-              vendor_name_raw: 'Home Depot',
-              vendor_id: 'v1',
-              qbo_vendor_id: 'V1',
+              vendor: 'Home Depot',
+              vendorLinked: true,
+              qboVendorId: 'V1',
               description: 'Supply',
-              has_receipt: true,
-              job_id: 'j1',
-              job_label: 'Patio',
-              job_number: '1042',
-              job_reference: 'REF-1042',
-              write_back_status: null,
-              write_back_external_id: null,
+              hasReceipt: true,
+              jobId: 'j1',
+              jobLabel: 'Patio',
+              jobNumber: '1042',
+              jobReference: 'REF-1042',
+              writeBackStatus: null,
+              writeBackExternalId: null,
             },
             {
               id: 'c2',
-              source_external_id: 'QBO-2',
-              amount_cents: 4200,
-              allocated_cents: 0,
-              incurred_on: '2026-12-05',
+              externalId: 'QBO-2',
+              amountCents: 4200,
+              allocatedCents: 0,
+              incurredOn: '2026-12-05',
               status: 'unmatched',
-              vendor_name_raw: 'Site One',
-              vendor_id: null,
-              qbo_vendor_id: null,
+              vendor: 'Site One',
+              vendorLinked: false,
+              qboVendorId: null,
               description: null,
-              has_receipt: false,
-              job_id: null,
-              job_label: null,
-              job_number: null,
-              job_reference: null,
-              write_back_status: null,
-              write_back_external_id: null,
+              hasReceipt: false,
+              jobId: null,
+              jobLabel: null,
+              jobNumber: null,
+              jobReference: null,
+              writeBackStatus: null,
+              writeBackExternalId: null,
             },
           ],
         };
       }
-      if (sql.includes('from sync_run')) {
-        return {
-          rows: [
-            {
-              resource: 'purchases',
-              status: 'succeeded',
-              started_at: '2026-12-27T00:00:00Z',
-              finished_at: '2026-12-27T00:00:01Z',
-              stats: { fetched: 2, applied: 2 },
-              error: null,
-            },
-          ],
-        };
-      }
-      if (sql.includes('count(*) as count from vendor')) {
-        return { rows: [{ count: '2' }] };
-      }
-      return { rows: [] };
+      if (path === 'reconciliation:seededAttachmentCount') return 0;
+      return null;
     }),
-  };
-  const db = {
-    withOrg: vi.fn(async (_org: string, callback: (c: typeof client) => Promise<unknown>) =>
-      callback(client),
-    ),
+    mutation: vi.fn(),
   };
   const service = new QuickBooksReconciliationService(
-    db as unknown as DbService,
+    convex as unknown as ConvexService,
     connections as unknown as ConnectionsService,
     quickbooks as never,
     attachments as never,
   );
-  return { service, db, connections, quickbooks, client };
+  return { service, convex, connections, quickbooks };
 }
 
 const qboConnection = {
@@ -123,10 +120,11 @@ describe('QuickBooksReconciliationService', () => {
 
   it('never calls Intuit while QBO_LIVE_ENABLED is off', async () => {
     delete process.env.QBO_LIVE_ENABLED;
-    const { service } = buildService(qboConnection);
+    const { service, quickbooks } = buildService(qboConnection);
     const report = await service.report('org-1', 'conn-1');
     expect(report.mode).toBe('seeded');
     expect(report.liveEnabled).toBe(false);
+    expect(quickbooks.listPurchasesPage).not.toHaveBeenCalled();
   });
 
   it('summarises reconciliation rows with matched counts and receipt gaps', async () => {

@@ -7,7 +7,6 @@ Fynance runs on **Unkey Compute**, with Convex for the launch data plane.
 | Web | https://fynance-fynance-vintage.unkey.app |
 | API | https://fynance-api-vintage.unkey.app |
 | Convex | Development deployment; production deployment still required |
-| Postgres | Not connected yet; needed for QuickBooks reconciliation and write-back |
 
 The Unkey project is `fynance`. It contains two apps:
 
@@ -21,7 +20,7 @@ Web production currently runs `feat/live-workbench-review-flow` because `main` s
 - The web app proxies `/api/*` to `API_PROXY_TARGET` through `apps/web/next.config.mjs`.
 - `API_PROXY_TARGET` is `https://fynance-api-vintage.unkey.app`, so the browser stays on the web origin and the HttpOnly session cookie remains same-origin.
 - `NEXT_PUBLIC_API_URL` is deliberately unset in production.
-- The API reads `CONVEX_URL`, `TOKEN_ENCRYPTION_KEY`, `CORS_ORIGIN`, `WEB_APP_URL`, `APP_BASE_URL`, `COOKIE_SECURE=true` and `TRUST_PROXY=true` from Unkey environment variables.
+- The API reads `CONVEX_URL`, `TOKEN_ENCRYPTION_KEY`, `CORS_ORIGIN`, `WEB_APP_URL`, `APP_BASE_URL`, `COOKIE_SECURE=true`, `TRUST_PROXY=true` and `STEPFUN_API_KEY` from Unkey environment variables. Without `STEPFUN_API_KEY`, receipt extraction and job classification fall back to the no-op extractor and `rules-v1`.
 - The web start script binds to Unkey's injected port: `next start -H 0.0.0.0 -p ${PORT:-3000}`.
 
 ## Redeploy
@@ -44,34 +43,19 @@ curl -X POST https://api.unkey.com/v3/deployments.createDeployment \
 
 Poll `deployments.getDeployment` until the status is `ready`. A failed build exposes the failure through `deployments.listBuildLogs`.
 
-## Convex
+## Data plane
 
-The current API points at the development Convex deployment. Before treating this as production:
+Convex is the only runtime store. Webhook intake, Jobber sync, QuickBooks
+reconciliation and write-back all use deployed Convex functions; the API no
+longer reads `DATABASE_URL`.
+
+The current API points at the development deployment. Before production:
 
 1. Create a production deployment in the Convex dashboard.
-2. Deploy the functions with its production deploy key: `CONVEX_DEPLOY_KEY='<production-key>' npx convex deploy`.
+2. Deploy with its production deploy key: `CONVEX_DEPLOY_KEY='<production-key>' npx convex deploy`.
 3. Set the API's `CONVEX_URL` to the production URL and redeploy.
 
 Do not expose the Convex URL to the browser. The Nest API is the only Convex client.
-
-## Postgres
-
-Convex-backed flows work without Postgres. The remaining webhook, sync, reconciliation and write-back paths still use PostgreSQL, so `/api/quickbooks/reconciliation` currently returns `500` until a database is connected.
-
-Unkey can provide a PlanetScale Postgres database:
-
-1. A workspace admin connects PlanetScale under Unkey workspace settings.
-2. Create a Postgres database in the `fynance` project.
-3. Connect the `api` app's production environment to the database's `main` branch and map the read-write URL to `DATABASE_URL`.
-4. Apply the schema from a clone of this repository:
-
-```bash
-DATABASE_URL='postgres://...' psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f db/schema.sql
-```
-
-Do not run `db/roles.sql` against a managed database with its local `change-me` password. Use a dedicated least-privilege role before handling real customer data, and do not seed production unless demo tenants are intentional.
-
-If PlanetScale is not available, any PostgreSQL 15+ provider works. Set its connection string as `DATABASE_URL` on the API and redeploy.
 
 ## Provider callbacks
 
@@ -96,14 +80,14 @@ Then sign in through the web app and confirm:
 
 1. The session survives a refresh.
 2. `/api/jobs`, `/api/onboarding` and `/api/alerts` return data.
-3. QuickBooks reconciliation works after `DATABASE_URL` is connected.
+3. QuickBooks reconciliation returns the seeded report when live mode is off.
 4. `/api/metrics` works with `METRICS_TOKEN` if metrics are enabled.
 
 ## Alternative: Render + Vercel
 
 `render.yaml` and `apps/api/Dockerfile` remain a supported fallback:
 
-- API on Render as a Docker service with a managed PostgreSQL database.
+- API on Render as a Docker service with `CONVEX_URL` set.
 - Web on Vercel with root directory `apps/web` and `API_PROXY_TARGET` set to the Render API URL.
 
 Keep the same-origin proxy rule in either setup. The API must allow the web origin through `CORS_ORIGIN`, and `COOKIE_SECURE=true` requires HTTPS.

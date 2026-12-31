@@ -1,15 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { ConvexService } from '../db/convex.service.js';
-import {
-  DEFAULT_THRESHOLDS,
-  MODEL_VERSION,
-} from './scoring.js';
+import type { AiJobCandidate, AiJobMatch } from '../ai/ai.types.js';
 
 export interface ProposedJob {
   jobId: string;
   title: string;
   score: number;
-  signals: Record<string, number>;
+  signals: Record<string, unknown>;
+  reason?: string;
 }
 
 export function compareProposedJobs(
@@ -52,7 +50,27 @@ export class MatchingService {
       workerId,
     });
   }
-}
 
-void DEFAULT_THRESHOLDS;
-void MODEL_VERSION;
+  async candidatesForAi(
+    orgId: string,
+    costRecordId: string,
+    workerId: string | null = null,
+  ): Promise<AiJobCandidate[]> {
+    return await this.convex.query<AiJobCandidate[]>(
+      'matching:candidatesForAi',
+      { orgId, costRecordId, workerId },
+    );
+  }
+
+  async saveAiCandidates(
+    orgId: string,
+    costRecordId: string,
+    modelVersion: string,
+    candidates: AiJobMatch[],
+  ): Promise<ProposedJob[]> {
+    return await this.convex.mutation<ProposedJob[]>(
+      'matching:saveAiCandidates',
+      { orgId, costRecordId, modelVersion, candidates },
+    );
+  }
+}

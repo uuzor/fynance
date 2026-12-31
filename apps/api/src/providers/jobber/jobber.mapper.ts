@@ -96,7 +96,13 @@ export interface MappedJob {
   sourceUpdatedAt: string | null;
   client: { externalId: string; displayName: string } | null;
   property: ReturnType<typeof propertyFields>;
-  visits: { externalId: string; startAt: string | null; endAt: string | null; status: string | null }[];
+  visits: {
+    externalId: string;
+    startAt: string | null;
+    endAt: string | null;
+    status: string | null;
+    assignedWorkers: { externalId: string; displayName: string }[];
+  }[];
   estimateLines: MappedEstimateLine[] | null;
   raw: unknown;
 }
@@ -147,6 +153,14 @@ export function mapJob(node: JobberJob): MappedJob {
       startAt: edge.node.startAt ?? null,
       endAt: edge.node.endAt ?? null,
       status: edge.node.visitStatus ?? null,
+      assignedWorkers: (edge.node.assignedUsers?.edges ?? [])
+        .filter((assignment) => Boolean(assignment.node?.id))
+        .map((assignment) => ({
+          externalId: assignment.node.id,
+          displayName:
+            assignment.node.name?.full?.trim() ||
+            `Crew ${assignment.node.id.slice(-6)}`,
+        })),
     })),
     estimateLines: node.lineItems === undefined || node.lineItems === null
       ? null
@@ -218,6 +232,8 @@ export interface MappedTimesheet {
   startedAt: string | null;
   endedAt: string | null;
   billRateCents: number | null;
+  approved: boolean | null;
+  payable: boolean | null;
   jobExternalId: string | null;
   worker: { externalId: string; displayName: string } | null;
   raw: unknown;
@@ -238,6 +254,8 @@ export function mapTimesheet(node: JobberTimesheet): MappedTimesheet | null {
     startedAt,
     endedAt: node.endAt ?? null,
     billRateCents: node.labourRate != null ? toCents(node.labourRate) : null,
+    approved: typeof node.approved === 'boolean' ? node.approved : null,
+    payable: typeof node.payable === 'boolean' ? node.payable : null,
     jobExternalId: node.job?.id ?? null,
     worker: node.user
       ? {

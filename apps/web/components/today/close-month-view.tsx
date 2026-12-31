@@ -1,209 +1,31 @@
-'use client'
-
-import { useEffect, useState } from 'react'
 import { Check } from 'lucide-react'
-import { usd } from '@/lib/data'
-import {
-  closePeriod,
-  downloadMonthExport,
-  getClosePeriod,
-  getMonthExport,
-  reopenClosePeriod,
-  type ApiClosePeriod,
-  type ApiMonthExport,
-} from '@/lib/api'
+import { CLOSE_MONTH_CHECKLIST, JOBS, TODAY } from '@/lib/data'
 import { SectionTitle } from '@/components/page-header'
-import { useQueue } from '../queue-store'
 import type { TodayTab } from './today-tabs'
-import { useToday } from './today-store'
-
-function monthLabel(month: string) {
-  const date = new Date(`${month}-01T00:00:00Z`)
-  if (Number.isNaN(date.getTime())) return month
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(date)
-}
 
 export function CloseMonthView({ onOpenTab }: { onOpenTab?: (tab: TodayTab) => void }) {
-  const { data } = useToday()
-  const { pushToast } = useQueue()
-  const [month, setMonth] = useState<ApiMonthExport | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [downloading, setDownloading] = useState(false)
-  const [closeRecord, setCloseRecord] = useState<ApiClosePeriod | null>(null)
-  const [closing, setClosing] = useState(false)
-
-  useEffect(() => {
-    let active = true
-    getMonthExport()
-      .then((next) => {
-        if (active) setMonth(next)
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Could not load the month export.')
-      })
-    return () => {
-      active = false
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!month?.month) return
-    let active = true
-    getClosePeriod('month', month.month)
-      .then((record) => {
-        if (active) setCloseRecord(record)
-      })
-      .catch(() => undefined)
-    return () => {
-      active = false
-    }
-  }, [month?.month])
-
-  const recordClose = async () => {
-    if (!month || closing) return
-    setClosing(true)
-    try {
-      if (closeRecord?.status === 'closed') {
-        setCloseRecord(await reopenClosePeriod('month', month.month, 'Reopened from close month'))
-        pushToast('Month reopened. Make the correction, then record the close again.')
-      } else {
-        setCloseRecord(
-          await closePeriod({
-            periodType: 'month',
-            periodKey: month.month,
-            totals: month.summary,
-            jobIds: month.closedJobs.map((job) => job.id),
-            batchId: month.batches[0]?.batchId ?? null,
-          }),
-        )
-        pushToast('Close month recorded. The bookkeeper snapshot is saved.', true)
-      }
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Could not record close month.')
-    } finally {
-      setClosing(false)
-    }
-  }
-
-  const unallocated =
-    month?.costs.filter((cost) => !cost.jobId && cost.status !== 'ignored').length ?? 0
-  const draftedChangeOrders =
-    data?.changeOrders.filter((row) => ['draft', 'sent'].includes(row.status)).length ?? 0
-  const approvedChangeOrders =
-    data?.changeOrders.filter((row) => row.status === 'approved').length ?? 0
-  const pendingExtras =
-    data?.alerts.filter((alert) => alert.type === 'unbilled_extra').length ?? 0
-  const receiptChase = data?.receiptChase.length ?? 0
-  const batchCount = month?.summary.batches ?? 0
-  const batchDone = Boolean(month && batchCount > 0 && !month.summary.missingBatches)
-
-  const checklist = month
-    ? [
-        {
-          id: 'cm1',
-          label: 'Reconcile QuickBooks purchases to cost records',
-          detail: `${month.summary.costRecords} cost records read · ${unallocated} unplaced`,
-          done: unallocated === 0,
-        },
-        {
-          id: 'cm2',
-          label: 'Close outstanding receipts over $100',
-          detail:
-            receiptChase > 0
-              ? `${receiptChase} item${receiptChase === 1 ? '' : 's'} still missing a receipt`
-              : 'nothing missing',
-          done: receiptChase === 0,
-        },
-        {
-          id: 'cm3',
-          label: `Send the ${monthLabel(month.month)} QuickBooks batch`,
-          detail: batchCount > 0 ? `${batchCount} batch${batchCount === 1 ? '' : 'es'} · ${usd(month.summary.succeededCents / 100)} succeeded` : 'No batch yet',
-          done: batchDone,
-        },
-        {
-          id: 'cm4',
-          label: 'Bill approved change orders',
-          detail: `${draftedChangeOrders} drafted · ${approvedChangeOrders} approved`,
-          done: pendingExtras === 0,
-        },
-        {
-          id: 'cm5',
-          label: 'Review labour against schedule by job',
-          detail: `${month.summary.closedJobs} job${month.summary.closedJobs === 1 ? '' : 's'} closed this month`,
-          done: month.summary.closedJobs > 0,
-        },
-        {
-          id: 'cm6',
-          label: 'Export the month for the bookkeeper',
-          detail: `CSV ready · ${monthLabel(month.month)}`,
-          done: true,
-        },
-      ]
-    : []
-  const done = checklist.filter((item) => item.done).length
-  const closedJobs = month?.closedJobs ?? []
-
-  const download = async () => {
-    setDownloading(true)
-    try {
-      const blob = await downloadMonthExport(month?.month)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `jobos-${month?.month ?? 'month'}.csv`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
-      pushToast('Month export downloaded.')
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Could not download the export.')
-    } finally {
-      setDownloading(false)
-    }
-  }
+  const costRecords = JOBS.reduce((s, j) => s + j.costs.length, 0)
+  const closedJobs = JOBS.filter((j) => j.status === 'Closed')
+  const done = CLOSE_MONTH_CHECKLIST.filter((i) => i.done).length
 
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <p className="num text-2xs text-steel">
-          {month ? `${done} of ${checklist.length} done · bookkeeper export and one QuickBooks batch` : error ?? 'Loading month…'}
-          {closeRecord?.status === 'closed' ? ` · close recorded ${new Date(closeRecord.closed_at).toLocaleDateString()}` : ''}
+          {done} of {CLOSE_MONTH_CHECKLIST.length} done · bookkeeper export and one QuickBooks batch
         </p>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void recordClose()}
-            disabled={!month || closing}
-            className={closeRecord?.status === 'closed' ? 'btn-ghost h-[38px] px-3.5 text-2xs' : 'btn-bone h-[38px] px-3.5 text-2xs'}
-          >
-            {closeRecord?.status === 'closed' ? 'Reopen month' : 'Record close'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void download()}
-            disabled={!month || downloading}
-            className="btn-ghost h-[38px] px-3.5 text-2xs"
-          >
-            {downloading ? 'Downloading…' : 'Download CSV'}
-          </button>
-          <button type="button" onClick={() => onOpenTab?.('close-day')} className="btn-ghost h-[38px] px-3.5 text-2xs">
-            Close the day
-          </button>
-        </div>
+        <button type="button" onClick={() => onOpenTab?.('close-day')} className="btn-ghost h-[38px] px-3.5 text-2xs">
+          Close the day
+        </button>
       </div>
 
       <div className="space-y-9">
         <section aria-label="Checklist">
-          <SectionTitle right={<span className="num text-steel">as of {data?.dayLabel ?? monthLabel(month?.month ?? '')}</span>}>
+          <SectionTitle right={<span className="num text-steel">as of {TODAY.dayLabel}</span>}>
             Bookkeeper checklist
           </SectionTitle>
           <ul className="surface overflow-hidden rounded-[16px]">
-            {checklist.map((item) => (
+            {CLOSE_MONTH_CHECKLIST.map((item) => (
               <li key={item.id} className="hair-b flex items-start gap-3 px-3.5 py-3 last:border-b-0">
                 <span
                   className={
@@ -227,9 +49,6 @@ export function CloseMonthView({ onOpenTab }: { onOpenTab?: (tab: TodayTab) => v
                 </span>
               </li>
             ))}
-            {checklist.length === 0 ? (
-              <li className="px-3.5 py-3 text-sm text-fog">{error ?? 'Loading the bookkeeper checklist…'}</li>
-            ) : null}
           </ul>
         </section>
 
@@ -240,28 +59,21 @@ export function CloseMonthView({ onOpenTab }: { onOpenTab?: (tab: TodayTab) => v
               <dl className="space-y-2.5 text-sm">
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-fog">Cost records attached to jobs</dt>
-                  <dd className="num text-snow">{month?.summary.costRecords ?? '—'}</dd>
+                  <dd className="num text-snow">{costRecords}</dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-fog">Jobs closed in {month ? monthLabel(month.month) : 'the month'}</dt>
+                  <dt className="text-fog">Jobs closed in December</dt>
                   <dd className="num text-snow">
-                    {month?.summary.closedJobs ?? 0} ·{' '}
-                    {closedJobs.map((job) => job.reference ?? job.jobNumber ?? job.label).join(', ') || '—'}
+                    {closedJobs.length} · {closedJobs.map((j) => j.id).join(', ')}
                   </dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-fog">Written-off items</dt>
-                  <dd className="num text-snow">
-                    {month ? `${month.summary.writtenOff} · ${usd(month.summary.writtenOffCents / 100)}` : 'listed separately, with the reason'}
-                  </dd>
+                  <dd className="num text-snow">listed separately, with the reason</dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-fog">QuickBooks batch receipt</dt>
-                  <dd className="num text-snow">
-                    {month && month.batches.length > 0
-                      ? `#${month.batches[0].batchId} · ${month.batches.length} batch${month.batches.length === 1 ? '' : 'es'}`
-                      : 'no batch yet'}
-                  </dd>
+                  <dd className="num text-snow">#QBO-2212-01 · one batch</dd>
                 </div>
               </dl>
             </div>
@@ -289,7 +101,7 @@ export function CloseMonthView({ onOpenTab }: { onOpenTab?: (tab: TodayTab) => v
                 </li>
                 <li>
                   <span className="num mr-2 text-steel">3</span>
-                  Bill approved change orders — {draftedChangeOrders} drafted.
+                  Bill approved change orders — one is drafted on 1042.
                 </li>
                 <li>
                   <span className="num mr-2 text-steel">4</span>

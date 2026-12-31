@@ -26,7 +26,32 @@ export function toDate(value: string | null | undefined): string | null {
 }
 
 export function normaliseVendorName(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/\b(?:store|#)\s*\d+\b/g, ' ')
+    .replace(/\b(?:inc|llc|ltd|corp|co|company)\b\.?/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export type MappedCostType = 'material' | 'labour' | 'other';
+
+export function inferCostType(lines: MappedPurchaseLine[]): MappedCostType {
+  const text = lines
+    .flatMap((line) => [line.accountName, line.itemName, line.description])
+    .filter((value): value is string => Boolean(value))
+    .join(' ')
+    .toLowerCase();
+  if (/(labou?r|crew|subcontract|payroll|wage|hourly|service)/.test(text)) {
+    return 'labour';
+  }
+  if (/(material|part|product|supply|equipment|fixture|inventory)/.test(text)) {
+    return 'material';
+  }
+  return 'other';
 }
 
 export interface MappedPurchaseLine {
@@ -53,6 +78,8 @@ export interface MappedPurchase {
   description: string | null;
   vendorName: string | null;
   vendorExternalId: string | null;
+  vendorType: string | null;
+  costType: MappedCostType;
   paymentType: string | null;
   accountRef: string | null;
   currency: string | null;
@@ -73,7 +100,13 @@ function refInfo(ref: QboRef | null | undefined): {
 
 function lineDescription(line: QboPurchaseLine): string | null {
   const itemDetail = line.ItemBasedExpenseLineDetail ?? null;
-  return line.Description?.trim() || itemDetail?.ItemRef?.name?.trim() || null;
+  const accountDetail = line.AccountBasedExpenseLineDetail ?? null;
+  return (
+    line.Description?.trim() ||
+    itemDetail?.ItemRef?.name?.trim() ||
+    accountDetail?.AccountRef?.name?.trim() ||
+    null
+  );
 }
 
 function lineRefs(line: QboPurchaseLine): {
@@ -124,7 +157,11 @@ export function mapPurchase(node: QboPurchase): MappedPurchase | null {
       : totalFromLines;
 
   const entity = refInfo(node.EntityRef);
-  const vendorName = entity.name;
+  const entityType = node.EntityRef?.type
+    ? String(node.EntityRef.type).trim().toLowerCase()
+    : null;
+  const isVendor = !entityType || entityType === 'vendor';
+  const vendorName = isVendor ? entity.name : null;
   const lineDescriptions = lines
     .map((line) => line.description)
     .filter((value): value is string => Boolean(value));
@@ -151,7 +188,9 @@ export function mapPurchase(node: QboPurchase): MappedPurchase | null {
     incurredOn,
     description,
     vendorName,
-    vendorExternalId: entity.value,
+    vendorExternalId: isVendor ? entity.value : null,
+    vendorType: entityType,
+    costType: inferCostType(lines),
     paymentType: node.PaymentType ?? null,
     accountRef: refInfo(node.AccountRef).value,
     currency: node.CurrencyRef?.value ? String(node.CurrencyRef.value) : null,
