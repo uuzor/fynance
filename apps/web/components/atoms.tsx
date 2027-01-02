@@ -74,7 +74,7 @@ export function JobberChip({ note, className }: { note?: string; className?: str
         className,
       )}
     >
-      <span className="font-medium tracking-[0.07em] uppercase">Jobber</span>
+      <span className="font-medium">Jobber</span>
       {note ? <span className="num text-ash">{note}</span> : null}
     </Badge>
   )

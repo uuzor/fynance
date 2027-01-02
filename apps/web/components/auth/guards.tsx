@@ -2,14 +2,13 @@
 
 import { useEffect, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
+import { JobOSMark } from '@/components/jobos-logo'
 import { useAuth } from './auth-provider'
 
 export function AuthLoading({ label = 'Opening your office…' }: { label?: string }) {
   return (
     <div className="paper-sheet flex min-h-dvh flex-col items-center justify-center gap-3 bg-void px-6 text-center">
-      <span className="num flex size-[44px] animate-pulse items-center justify-center rounded-[12px] bg-bone text-sm font-semibold tracking-[-0.02em] text-ink">
-        J
-      </span>
+      <JobOSMark className="size-[44px]" />
       <p className="text-sm text-fog" role="status">
         {label}
       </p>

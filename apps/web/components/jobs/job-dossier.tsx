@@ -404,7 +404,7 @@ export function JobDossier({
       <header className="mt-1.5 flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
         <div className="min-w-0">
           <Eyebrow>Job dossier</Eyebrow>
-          <h1 className="mt-1 text-3xl leading-[1.08] font-normal tracking-[-0.03em] text-snow sm:text-5xl">
+          <h1 className="mt-1 text-3xl leading-[1.08] font-normal tracking-[-0.02em] text-snow sm:text-5xl">
             {job.id} · {job.name}
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-fog">

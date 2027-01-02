@@ -1,6 +1,6 @@
 import Image from 'next/image'
 import Link from 'next/link'
-import { ArrowRight, Check, Clock, Flag, MessageCircle, MessageSquare, Receipt } from 'lucide-react'
+import { ArrowRight, Check, CheckCheck, Clock, Flag, Inbox, MessageCircle, MessageSquare, Receipt, ScanSearch } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Display, Kicker, Lede, SectionShell } from './primitives'
 
@@ -20,7 +20,7 @@ export function SystemsSection() {
           {SYSTEMS.map(({ icon: Icon, name, role }) => (
             <li key={name} className="flex flex-col items-center text-center">
               <span className="flex items-center gap-2.5 text-snow">
-                <Icon className="size-[18px] text-arc" aria-hidden />
+                <Icon className="size-[18px] text-steel" aria-hidden />
                 <span className="font-display text-xl font-medium tracking-[-0.02em]">{name}</span>
               </span>
               <span className="mt-2 max-w-[24ch] text-sm leading-snug text-steel">{role}</span>
@@ -50,30 +50,26 @@ const STATEMENT_STATS = [
 export function StatementSection() {
   return (
     <section aria-labelledby="statement-title" className="bg-bone text-ink">
-      <div className="mx-auto w-full max-w-[1160px] px-5 py-20 sm:px-8 lg:py-28">
+      <div className="mx-auto w-full max-w-[1160px] px-5 py-16 sm:px-8 sm:py-20 lg:py-28">
         <p className="eyebrow text-center text-ink-soft">Why JobOS</p>
         <h2
           id="statement-title"
-          className="font-display mx-auto mt-6 max-w-[17ch] text-center text-[40px] leading-[1.02] font-semibold tracking-[-0.04em] text-balance sm:text-[56px] lg:text-[68px]"
+          className="font-display mx-auto mt-6 max-w-[17ch] text-center text-[40px] leading-[1.02] font-semibold tracking-[-0.025em] text-balance sm:text-[56px] lg:text-[68px]"
         >
           Job costing is only as good as <span className="accent-on-ink">what made it onto the job.</span>
         </h2>
-        <p className="mx-auto mt-6 max-w-[58ch] text-center text-base leading-relaxed text-pretty text-ink-soft sm:text-lg">
+        <p className="mx-auto mt-6 max-w-[58ch] text-center text-[15px] leading-relaxed text-pretty text-ink-soft sm:text-[17px]">
           Most contractor offices don’t have a data problem. They have a stitching problem — and it gets settled by
           hand at six in the evening.
         </p>
 
         <dl className="mt-14 grid grid-cols-1 gap-3 sm:grid-cols-3">
           {STATEMENT_STATS.map((s) => (
-            <div
-              key={s.value}
-              className="rounded-[20px] bg-paper p-7"
-              style={{ boxShadow: '0 0 0 1px var(--ink-line)' }}
-            >
-              <dd className="font-display num text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink">
+            <div key={s.value} className="rounded-[20px] bg-paper p-7">
+              <dd className="font-display num text-[38px] leading-none font-semibold tracking-[-0.025em] text-ink">
                 {s.value}
               </dd>
-              <dt className="mt-3 text-sm leading-relaxed text-ink-soft">{s.label}</dt>
+              <dt className="mt-3 text-[14px] leading-relaxed text-ink-soft">{s.label}</dt>
             </div>
           ))}
         </dl>
@@ -82,15 +78,9 @@ export function StatementSection() {
   )
 }
 
-function SourceChip({ children, tone = 'default' }: { children: React.ReactNode; tone?: 'default' | 'blue' }) {
+function SourceChip({ children }: { children: React.ReactNode }) {
   return (
-    <span
-      className={cn(
-        'num inline-flex h-[24px] items-center self-start rounded-[7px] px-2 text-2xs font-semibold tracking-[0.06em]',
-        tone === 'blue' ? 'bg-signal/15 text-arc' : 'bg-soft text-chalk',
-      )}
-      style={{ boxShadow: `0 0 0 0.5px ${tone === 'blue' ? 'var(--arc-ring)' : 'var(--line-strong)'}` }}
-    >
+    <span className="num inline-flex h-[24px] items-center self-start rounded-[7px] bg-soft px-2 text-2xs font-semibold tracking-[0.01em] text-chalk">
       {children}
     </span>
   )
@@ -102,21 +92,18 @@ const SOURCES = [
     title: 'The field',
     quote: '“ace run for johnson”',
     body: 'A receipt photo, six words, and a job name the office has to guess. Dana’s Home Depot slip arrives the same way an hour later.',
-    tone: 'default' as const,
   },
   {
     chip: 'QuickBooks',
     title: 'The card',
     quote: 'Ferguson · $1,240.00',
     body: 'The purchase is real and it cleared the bank. The job field is empty, and nobody remembers which delivery it was.',
-    tone: 'blue' as const,
   },
   {
     chip: 'Jobber',
     title: 'The clock',
     quote: '3 crew clocked in · 9:04am',
     body: 'Dana, Miguel and Ray are on 1042 and the visit is still open. Labour is already 62% of budget against 40% of the schedule.',
-    tone: 'default' as const,
   },
 ]
 
@@ -135,22 +122,18 @@ export function GapSection() {
 
       <ul className="mt-12 grid grid-cols-1 gap-3 md:grid-cols-3">
         {SOURCES.map((s) => (
-          <li
-            key={s.title}
-            className="flex flex-col rounded-[18px] bg-graphite p-6"
-            style={{ boxShadow: 'inset 0 0 0 0.5px var(--line)' }}
-          >
-            <SourceChip tone={s.tone}>{s.chip}</SourceChip>
-            <h3 className="font-display mt-5 text-2xl leading-tight font-semibold tracking-[-0.03em] text-snow">
+          <li key={s.title} className="flex flex-col rounded-[18px] bg-graphite p-6">
+            <SourceChip>{s.chip}</SourceChip>
+            <h3 className="font-display mt-5 text-2xl leading-tight font-semibold tracking-[-0.025em] text-snow">
               {s.title}
             </h3>
-            <p className="num mt-2 text-sm text-chalk">{s.quote}</p>
-            <p className="mt-3 text-sm leading-relaxed text-fog">{s.body}</p>
+            <p className="num mt-2 text-[14px] text-chalk">{s.quote}</p>
+            <p className="mt-3 text-[14px] leading-relaxed text-fog">{s.body}</p>
           </li>
         ))}
       </ul>
 
-      <p className="mt-10 max-w-[64ch] text-base leading-relaxed text-chalk sm:text-lg">
+      <p className="mt-10 max-w-[64ch] text-[15px] leading-relaxed text-chalk sm:text-[17px]">
         JobOS doesn’t replace any of them. It sits where they meet:{' '}
         <span className="text-snow">the decision about which job paid for what.</span>
       </p>
@@ -160,17 +143,17 @@ export function GapSection() {
 
 const STEPS = [
   {
-    n: '01',
+    icon: Inbox,
     title: 'Arrives',
     body: 'Texts, receipt photos, card purchases and timesheets land in one queue. Money nobody has claimed yet is shown hatched — never rounded into a guess.',
   },
   {
-    n: '02',
+    icon: ScanSearch,
     title: 'Matched',
     body: 'JobOS reads the receipt, checks who was on site and what this job has bought before, then proposes the job with three dots of confidence and the reasons why.',
   },
   {
-    n: '03',
+    icon: CheckCheck,
     title: 'Cleared',
     body: 'One keypress confirms to a job, asks the worker the one missing question, or splits it across two. Every move is undoable, and nothing touches QuickBooks until the office sends the batch.',
   },
@@ -191,17 +174,15 @@ export function HowSection() {
 
       <ol className="mt-12 grid grid-cols-1 gap-px overflow-hidden rounded-[20px] bg-line md:grid-cols-3">
         {STEPS.map((s) => (
-          <li key={s.n} className="bg-void p-7 lg:p-8">
-            <div className="flex items-baseline justify-between gap-4">
-              <span className="font-display num text-2xl leading-none font-medium text-steel" aria-hidden>
-                {s.n}
-              </span>
-              {s.n === '01' ? <span className="hatch-line w-[72px]" aria-hidden /> : null}
+          <li key={s.title} className="bg-void p-7 lg:p-8">
+            <div className="flex items-center justify-between gap-4">
+              <s.icon className="size-[18px] text-steel" strokeWidth={1.8} aria-hidden />
+              {s.title === 'Arrives' ? <span className="hatch-line w-[72px]" aria-hidden /> : null}
             </div>
-            <h3 className="font-display mt-6 text-[28px] leading-tight font-semibold tracking-[-0.035em] text-snow">
+            <h3 className="font-display mt-6 text-[28px] leading-tight font-semibold tracking-[-0.025em] text-snow">
               {s.title}
             </h3>
-            <p className="mt-3 text-sm leading-relaxed text-fog">{s.body}</p>
+            <p className="mt-3 text-[14px] leading-relaxed text-fog">{s.body}</p>
           </li>
         ))}
       </ol>
@@ -265,8 +246,8 @@ export function WorkbenchSection() {
       <ul className="mt-10 grid grid-cols-1 gap-x-8 gap-y-6 md:grid-cols-3">
         {WORKBENCH_POINTS.map((p) => (
           <li key={p.title} className="hair-t pt-5">
-            <h3 className="font-display text-xl leading-snug font-semibold tracking-[-0.03em] text-snow">{p.title}</h3>
-            <p className="mt-2 text-sm leading-relaxed text-fog">{p.body}</p>
+            <h3 className="font-display text-xl leading-snug font-semibold tracking-[-0.025em] text-snow">{p.title}</h3>
+            <p className="mt-2 text-[14px] leading-relaxed text-fog">{p.body}</p>
           </li>
         ))}
       </ul>
@@ -307,11 +288,7 @@ export function FieldSection() {
 
       <div className="mt-12 grid grid-cols-1 gap-3 lg:grid-cols-2">
         {FIELD_CARDS.map((c) => (
-          <article
-            key={c.kicker}
-            className="flex flex-col gap-8 rounded-[22px] bg-void p-6 lg:p-9"
-            style={{ boxShadow: 'inset 0 0 0 0.5px var(--line)' }}
-          >
+          <article key={c.kicker} className="flex flex-col gap-8 rounded-[22px] bg-void p-6 lg:p-9">
             <div
               className="mx-auto w-[200px] shrink-0 rounded-[28px] bg-graphite p-1.5"
               style={{ boxShadow: 'inset 0 0 0 0.5px var(--line-strong)' }}
@@ -322,11 +299,11 @@ export function FieldSection() {
             </div>
             <div className="min-w-0">
               <Kicker>{c.kicker}</Kicker>
-              <h3 className="font-display mt-2 text-[28px] leading-tight font-semibold tracking-[-0.035em] text-snow">
+              <h3 className="font-display mt-2 text-[28px] leading-tight font-semibold tracking-[-0.025em] text-snow">
                 {c.title}
               </h3>
-              <p className="mt-3 text-sm leading-relaxed text-fog">{c.body}</p>
-              <ul className="mt-5 space-y-2.5 text-sm text-chalk">
+              <p className="mt-3 text-[14px] leading-relaxed text-fog">{c.body}</p>
+              <ul className="mt-5 space-y-2.5 text-[14px] text-chalk">
                 {c.points.map((t) => (
                   <li key={t} className="flex gap-2.5">
                     <Check className="mt-0.5 size-3.5 shrink-0 text-mint" aria-hidden />
@@ -372,10 +349,7 @@ export function CloseSection() {
           </div>
         </div>
 
-        <div
-          className="rounded-[22px] bg-graphite p-6 sm:p-7"
-          style={{ boxShadow: 'inset 0 0 0 0.5px var(--line)' }}
-        >
+        <div className="rounded-[22px] bg-graphite p-6 sm:p-7">
           <div className="flex items-center justify-between gap-3">
             <span className="eyebrow text-steel">Today · close the day</span>
             <span
@@ -443,7 +417,7 @@ export function OwnerSection() {
             Gabe opens one screen on his phone: the jobs that need attention, money found this week, and a flag
             button that lands in the office queue. No login to QuickBooks, no spreadsheet at the kitchen table.
           </Lede>
-          <ul className="mt-7 space-y-3 text-sm text-chalk">
+          <ul className="mt-7 space-y-3 text-[14px] text-chalk">
             {OWNER_POINTS.map((t) => (
               <li key={t} className="flex gap-2.5">
                 <Check className="mt-0.5 size-3.5 shrink-0 text-mint" aria-hidden />

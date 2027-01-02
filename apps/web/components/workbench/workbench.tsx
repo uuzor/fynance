@@ -467,7 +467,7 @@ export function Workbench() {
               {/* One line on a phone so the item itself stays on screen */}
               <span className="flex w-full items-baseline justify-between gap-2 lg:hidden">
                 <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="num text-2xl leading-none tracking-[-0.03em] text-snow">{usd(atRisk)}</span>
+                  <span className="num text-2xl leading-none tracking-[-0.02em] text-snow">{usd(atRisk)}</span>
                   <span className="eyebrow truncate text-fog">at risk</span>
                 </span>
                 <span className="num shrink-0 text-xs text-steel">
@@ -479,7 +479,7 @@ export function Workbench() {
                 <span className="num text-xs text-steel">{openCount} open</span>
               </span>
               <span className="hidden w-full items-baseline justify-between gap-3 lg:flex">
-                <span className="num text-3xl leading-none tracking-[-0.03em] text-snow">{usd(atRisk)}</span>
+                <span className="num text-3xl leading-none tracking-[-0.02em] text-snow">{usd(atRisk)}</span>
                 <span className="text-xs text-arc">Breakdown ›</span>
               </span>
               {atRisk > 0 ? (

@@ -49,7 +49,7 @@ export function OwnerView() {
       <div className="w-full max-w-[560px] border-x border-line bg-void px-4 pt-6 pb-12 lg:my-10 lg:rounded-[32px] lg:border lg:shadow-[0_40px_120px_rgba(0,0,0,0.45)]">
         <div className="px-1">
           <Eyebrow>{PEOPLE.owner.name}</Eyebrow>
-          <h1 className="mt-2.5 text-4xl leading-[1.12] font-normal tracking-[-0.03em] text-snow">
+          <h1 className="mt-2.5 text-4xl leading-[1.12] font-normal tracking-[-0.02em] text-snow">
             {attentionCount} jobs need attention
           </h1>
           <p className="mt-1 text-2xs text-steel">
@@ -131,7 +131,7 @@ export function OwnerView() {
                   <MoneyBar className="mt-3.5" estimate={job.estimate} known={ledger.known} unknown={ledger.unknown} />
                   <p className={cn('mt-1.5 text-2xs', over ? 'text-coral' : 'text-fog')}>
                     {over
-                      ? `spent ${usd(ledger.known - job.estimate)} over the estimate`
+                      ? `Spent ${usd(ledger.known - job.estimate)} over the estimate`
                       : `${Math.round((ledger.known / job.estimate) * 100)}% of the estimate spent`}
                     {ledger.unknown > 0 ? ` · ${usd(ledger.unknown)} still unplaced` : ''}
                   </p>
@@ -147,11 +147,11 @@ export function OwnerView() {
                       {ledger.burning ? (
                         <>
                           <TriangleAlert className="size-3.5 shrink-0 text-coral" aria-hidden />
-                          <span className="text-coral">burning faster than the schedule</span>
+                          <span className="text-coral">Burning faster than the schedule</span>
                         </>
                       ) : (
                         <span className="text-fog">
-                          {job.status === 'Closed' ? 'closed' : 'on pace with the schedule'}
+                          {job.status === 'Closed' ? 'Closed' : 'On pace with the schedule'}
                         </span>
                       )}
                     </p>
@@ -159,19 +159,19 @@ export function OwnerView() {
 
                   <div className="hair-t mt-4 grid grid-cols-2 gap-4 pt-4 text-sm">
                     <div>
-                      <div className="text-fog">crew on site</div>
+                      <div className="text-fog">Crew on site</div>
                       <div className="mt-0.5 text-chalk">
                         {job.crewOnSite.length > 0 ? `${job.crewOnSite.length} now` : 'nobody right now'}
                       </div>
                     </div>
                     <div>
-                      <div className="text-fog">last capture</div>
+                      <div className="text-fog">Last capture</div>
                       <div className="mt-0.5 truncate text-chalk">
                         {job.status === 'Closed'
-                          ? 'closed · no capture today'
+                          ? 'Closed · no capture today'
                           : lastReceipt
                             ? timeAgo(lastReceipt.minutesAgo)
-                            : 'nothing today'}
+                            : 'Nothing today'}
                       </div>
                     </div>
                   </div>
@@ -341,7 +341,7 @@ export function OwnerView() {
         <section className="mt-6 px-1" aria-label="Money found this week">
           <div className="surface rounded-[20px] p-6">
             <Eyebrow>Money found this week</Eyebrow>
-            <div className="num mt-2.5 text-5xl leading-none tracking-[-0.035em] font-normal text-snow">
+            <div className="num mt-2.5 text-5xl leading-none tracking-[-0.02em] font-normal text-snow">
               {usd(matched.total).replace('.00', '')}
             </div>
             <p className="mt-1.5 text-sm leading-relaxed text-fog">

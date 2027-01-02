@@ -115,7 +115,7 @@ export function JobsView() {
                 <span className="shrink-0 text-right">
                   <span
                     className={cn(
-                      'num block text-xl leading-none font-normal tracking-[-0.03em]',
+                      'num block text-xl leading-none font-normal tracking-[-0.02em]',
                       burning || flagged ? 'text-coral' : 'text-snow',
                     )}
                   >

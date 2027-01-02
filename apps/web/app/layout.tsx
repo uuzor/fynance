@@ -1,20 +1,21 @@
 import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
-import { Inter, Inter_Tight } from 'next/font/google'
+import { Archivo, Instrument_Sans } from 'next/font/google'
 import './globals.css'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { AuthProvider } from '@/components/auth/auth-provider'
 
-const inter = Inter({
+const instrument = Instrument_Sans({
   subsets: ['latin'],
-  variable: '--font-inter',
+  weight: ['400', '500', '600'],
+  variable: '--font-instrument',
   display: 'swap',
 })
 
-const display = Inter_Tight({
+const archivo = Archivo({
   subsets: ['latin'],
-  weight: ['500', '600'],
-  variable: '--font-display-face',
+  weight: ['500', '600', '700'],
+  variable: '--font-archivo',
   display: 'swap',
 })
 
@@ -22,7 +23,6 @@ export const metadata: Metadata = {
   title: 'JobOS — Every text, receipt and timesheet becomes a decision',
   description:
     'JobOS is the money inbox for the contractor’s office. Texts, receipts, purchases and timesheets land on the right job, and the office clears the day before it goes home.',
-  generator: 'v0.app',
 }
 
 export const viewport: Viewport = {
@@ -44,7 +44,7 @@ export default function RootLayout({
       lang="en"
       suppressHydrationWarning
       data-scroll-behavior="smooth"
-      className={`light bg-void ${inter.variable} ${display.variable}`}
+      className={`light bg-void ${instrument.variable} ${archivo.variable}`}
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />

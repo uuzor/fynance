@@ -50,7 +50,7 @@ export function RiskSheet({ open, onOpenChange }: { open: boolean; onOpenChange:
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="px-5 py-5">
-            <div className="num text-6xl leading-none font-normal tracking-[-0.04em] text-snow">{usd(atRisk)}</div>
+            <div className="num text-6xl leading-none font-normal tracking-[-0.025em] text-snow">{usd(atRisk)}</div>
             {atRisk > 0 ? (
               <div className="hatch-line mt-3 w-full" aria-hidden />
             ) : (

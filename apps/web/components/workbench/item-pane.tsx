@@ -275,7 +275,7 @@ export function ItemPane(props: ItemPaneProps) {
           {/* Headline */}
           <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
             <div className="min-w-0">
-              <div className="num text-4xl leading-none font-normal tracking-[-0.035em] text-snow sm:text-5xl">
+              <div className="num text-4xl leading-none font-normal tracking-[-0.02em] text-snow sm:text-5xl">
                 {usd(item.amount)}
               </div>
               <div className="mt-1 text-lg text-chalk">
@@ -835,7 +835,7 @@ export function QueueEmpty() {
   return (
     <section className="flex min-h-0 flex-col items-center justify-center bg-graphite px-8 py-16 text-center" aria-label="Queue clear">
       <Eyebrow>Queue clear</Eyebrow>
-      <h2 className="mt-2.5 max-w-[24ch] text-3xl leading-[1.15] font-normal tracking-[-0.03em] text-balance text-snow">
+      <h2 className="mt-2.5 max-w-[24ch] text-3xl leading-[1.15] font-normal tracking-[-0.02em] text-balance text-snow">
         Nothing is waiting on a person.
       </h2>
       <p className="mt-2 max-w-[44ch] text-base leading-relaxed text-fog">

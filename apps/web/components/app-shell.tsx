@@ -23,8 +23,9 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { JOBS, THREADS, WORKERS } from '@/lib/data'
-import { companyMark, initialsOf } from '@/lib/account'
+import { initialsOf } from '@/lib/account'
 import { cn } from '@/lib/utils'
+import { JobOSMark } from '@/components/jobos-logo'
 import { useAuth } from './auth/auth-provider'
 import { useQueue } from './queue-store'
 import { Kbd } from './atoms'
@@ -200,12 +201,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className="focus-ring flex min-w-0 items-center gap-3 rounded-[12px] p-1.5"
             aria-label="JobOS workbench"
           >
-            <span className="num flex size-[40px] shrink-0 items-center justify-center rounded-[11px] bg-bone text-2xs font-semibold tracking-[-0.02em] text-ink">
-              {companyMark(onboarding?.companyName)}
-            </span>
+            <JobOSMark className="size-[40px]" />
             {expanded ? (
               <span className="min-w-0 text-left leading-tight">
-                <span className="block truncate text-base font-medium tracking-[-0.02em] text-snow">JobOS</span>
+                <span className="font-display block truncate text-base font-semibold tracking-[-0.02em] text-snow">
+                  JobOS
+                </span>
                 <span className="block truncate text-2xs text-steel">
                   {onboarding?.companyName.trim() || 'Money inbox'}
                 </span>

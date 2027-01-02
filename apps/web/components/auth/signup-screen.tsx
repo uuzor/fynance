@@ -59,7 +59,7 @@ export function SignupScreen() {
       imageAlt="A fresh notebook, keys and a coffee cup on a pickup tailgate at sunrise"
     >
       <div>
-        <h1 className="font-display text-[28px] leading-[1.15] font-normal tracking-[-0.03em] text-balance text-snow sm:text-[34px]">
+        <h1 className="font-display text-[28px] leading-[1.15] font-normal tracking-[-0.02em] text-balance text-snow sm:text-[34px]">
           Create your account
         </h1>
         <p className="mx-auto mt-2.5 max-w-[30ch] text-sm leading-relaxed text-fog sm:text-base">

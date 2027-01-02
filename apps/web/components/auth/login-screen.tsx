@@ -58,7 +58,7 @@ export function LoginScreen() {
       imageAlt="A phone showing chat messages beside coffee, work orders and van keys on an office desk"
     >
       <div>
-        <h1 className="font-display text-[28px] leading-[1.15] font-normal tracking-[-0.03em] text-balance text-snow sm:text-[34px]">
+        <h1 className="font-display text-[28px] leading-[1.15] font-normal tracking-[-0.02em] text-balance text-snow sm:text-[34px]">
           Sign in
         </h1>
         <p className="mx-auto mt-2.5 max-w-[30ch] text-sm leading-relaxed text-fog sm:text-base">

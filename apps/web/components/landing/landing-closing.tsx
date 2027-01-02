@@ -1,5 +1,6 @@
 import Link from 'next/link'
-import { ArrowRight, Plus } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
+import { FaqItem } from './faq-item'
 import { Display, Kicker, Lede, SectionShell } from './primitives'
 
 const TRADES = [
@@ -34,11 +35,7 @@ export function TradesSection() {
 
         <ul className="flex flex-wrap gap-2.5">
           {TRADES.map((t) => (
-            <li
-              key={t}
-              className="rounded-full bg-soft-2 px-4 py-2 text-sm text-chalk"
-              style={{ boxShadow: 'inset 0 0 0 0.5px var(--line-strong)' }}
-            >
+            <li key={t} className="rounded-full bg-soft-2 px-4 py-2 text-[14px] text-chalk">
               {t}
             </li>
           ))}
@@ -78,25 +75,14 @@ export function FaqSection() {
         <div>
           <Kicker>Questions</Kicker>
           <Display id="faq-title">The answers, before you ask.</Display>
-          <p className="mt-5 max-w-[36ch] text-base leading-relaxed text-pretty text-fog">
+          <p className="mt-5 max-w-[36ch] text-[15px] leading-relaxed text-pretty text-fog sm:text-[17px]">
             One demo day answers most of them. Everything here is how the app actually behaves.
           </p>
         </div>
 
         <ul className="hair-t">
           {FAQS.map((f) => (
-            <li key={f.q} className="hair-b">
-              <details className="group">
-                <summary className="focus-ring flex cursor-pointer list-none items-start justify-between gap-6 rounded-[8px] py-5 text-lg leading-snug font-medium tracking-[-0.02em] text-snow [&::-webkit-details-marker]:hidden">
-                  {f.q}
-                  <Plus
-                    className="mt-1 size-4 shrink-0 text-steel transition-transform duration-200 group-open:rotate-45"
-                    aria-hidden
-                  />
-                </summary>
-                <p className="max-w-[62ch] pb-6 text-sm leading-relaxed text-fog">{f.a}</p>
-              </details>
-            </li>
+            <FaqItem key={f.q} question={f.q} answer={f.a} />
           ))}
         </ul>
       </div>
@@ -113,31 +99,34 @@ const CLOSING_LINKS = [
 
 export function ClosingSection() {
   return (
-    <section id="open" aria-labelledby="open-title" className="scroll-mt-[68px] bg-signal-deep text-on-accent">
-      <div className="mx-auto w-full max-w-[1160px] px-5 py-20 sm:px-8 lg:py-28">
+    <section id="open" aria-labelledby="open-title" className="scroll-mt-[68px] bg-band text-band-ink">
+      <div className="mx-auto w-full max-w-[1160px] px-5 py-16 sm:px-8 sm:py-20 lg:py-28">
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)] lg:items-end lg:gap-16">
           <div>
-            <p className="eyebrow text-on-accent/80">It’s 2:14pm on a Monday</p>
+            <p className="eyebrow text-band-soft">It’s 2:14pm on a Monday</p>
             <h2
               id="open-title"
-              className="font-display mt-5 text-[52px] leading-[0.98] font-semibold tracking-[-0.045em] text-balance sm:text-[72px] lg:text-[92px]"
+              className="font-display mt-5 text-[52px] leading-[0.98] font-semibold tracking-[-0.025em] text-balance sm:text-[72px] lg:text-[92px]"
             >
               Go clear the queue.
             </h2>
-            <p className="mt-6 max-w-[52ch] text-base leading-relaxed text-pretty text-on-accent/90 sm:text-lg">
+            <p className="mt-6 max-w-[52ch] text-[15px] leading-relaxed text-pretty text-band-soft sm:text-[17px]">
               One account, about ten minutes to first value. Connect Jobber and QuickBooks, invite your crew, and the
               workbench opens on real receipts, real threads and three items waiting for the office.
             </p>
           </div>
 
           <div className="flex flex-col items-start gap-5 lg:items-end">
-            <Link href="/signup" className="btn-bone h-[52px] px-6 text-base">
+            <Link
+              href="/signup"
+              className="btn-bone h-[52px] bg-white px-6 text-[15px] text-black hover:bg-[#f5f5f7]"
+            >
               Create your office <ArrowRight className="size-4" aria-hidden />
             </Link>
-            <ul className="flex flex-wrap gap-x-5 gap-y-2 text-sm lg:justify-end">
+            <ul className="flex flex-wrap gap-x-5 gap-y-2 text-[14px] text-band-soft lg:justify-end">
               {CLOSING_LINKS.map((l) => (
                 <li key={l.href}>
-                  <Link href={l.href} className="focus-ring rounded-[6px] underline-offset-4 hover:underline">
+                  <Link href={l.href} className="focus-ring rounded-[6px] underline-offset-4 hover:text-band-ink hover:underline">
                     {l.label}
                   </Link>
                 </li>

@@ -92,7 +92,7 @@ function StepHeading({
       <h1
         ref={headingRef}
         tabIndex={-1}
-        className="mt-2.5 font-display text-[28px] leading-[1.15] font-normal tracking-[-0.03em] text-balance text-snow outline-none sm:text-[34px]"
+        className="mt-2.5 font-display text-[28px] leading-[1.15] font-normal tracking-[-0.02em] text-balance text-snow outline-none sm:text-[34px]"
       >
         {title}
       </h1>
